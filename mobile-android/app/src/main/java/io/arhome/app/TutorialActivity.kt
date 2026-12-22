@@ -130,7 +130,7 @@ class TutorialView(context: Context) : View(context) {
         val t = (SystemClock.uptimeMillis() - started) / 1000f
         onTick(t)
         when (step) { 0 -> center(c, t); 1 -> parallax(c, t); 2 -> pause(c, t); 3 -> laps(c, t) }
-        if (isShown) postInvalidateOnAnimation()
+        if (isShown) postInvalidateDelayed(33)
     }
 
     private fun fill(color: Int) { p.style = Paint.Style.FILL; p.color = color }
