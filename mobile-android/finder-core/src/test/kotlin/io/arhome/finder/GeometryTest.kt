@@ -1,0 +1,81 @@
+package io.arhome.finder
+
+import kotlin.random.Random
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GeometryTest {
+    private val k = Intrinsics(435.0, 435.0, 320.0, 240.0)
+    private fun pose(rx: Double, ry: Double, rz: Double, x: Double, y: Double, z: Double) =
+        RigidPose(RigidPose.rotation(doubleArrayOf(rx, ry, rz)), doubleArrayOf(x, y, z))
+
+    private fun reading(truth: RigidPose, camera: RigidPose, seed: Int, noise: Double = 0.5, wrong: Int = 0): SessionReading {
+        val random = Random(seed); val points = ArrayList<Double>(); val pixels = ArrayList<Double>()
+        while (points.size < 300) {
+            val c = doubleArrayOf(random.nextDouble(-1.0, 1.0), random.nextDouble(-.8, .8), random.nextDouble(-4.0, -1.0))
+            val e = project(k, c) ?: continue
+            points += truth.apply(camera.apply(c)).toList()
+            val far = if (points.size / 3 <= wrong) 60.0 else 0.0
+            pixels += e[0] + far + random.nextDouble(-noise, noise); pixels += e[1] + random.nextDouble(-noise, noise)
+        }
+        return SessionReading(camera, Reading(truth.compose(camera), 100, k, points.toDoubleArray(), pixels.toDoubleArray()), seed * 1_000_000_000L)
+    }
+
+    @Test fun inverseAndCompositionCancelOut() {
+        val p = pose(.3, -.7, .2, 1.0, 2.0, 3.0)
+        assertEquals(0.0, p.compose(p.inverse()).angleDegreesTo(RigidPose.IDENTITY), 1e-5)
+        assertEquals(0.0, norm(p.compose(p.inverse()).t), 1e-9)
+    }
+
+    @Test fun triangulationRecoversAPointAndRejectsNoParallax() {
+        fun photo(p: RigidPose, target: DoubleArray): RoomMapBuilder.Photo {
+            val e = project(k, p.inverse().apply(target))!!
+            return RoomMapBuilder.Photo("x", p, k, Features(1, floatArrayOf(e[0].toFloat(), e[1].toFloat()), FloatArray(64)))
+        }
+        val target = doubleArrayOf(.2, .1, -2.0)
+        val a = photo(RigidPose.IDENTITY, target)
+        val b = photo(pose(0.0, .1, 0.0, .3, 0.0, 0.0), target)
+        assertTrue(distance(RoomMapBuilder.triangulate(a, 0, b, 0)!!.first, target) < 0.005)
+        assertNull(RoomMapBuilder.triangulate(a, 0, photo(pose(0.0, .1, 0.0, .01, 0.0, 0.0), target), 0))
+    }
+
+    @Test fun jointRefinementCorrectsABadStartDespiteOutliers() {
+        val truth = pose(.05, 1.2, -.03, 2.0, .1, -1.0)
+        val readings = (1..4).map { reading(truth, pose(0.0, it * .15, 0.0, it * .1, 0.0, 0.0), it, wrong = 15) }
+        val start = pose(.02, .03, 0.0, .08, -.05, .06).compose(truth)
+        val found = JointAlignment.refine(start, readings)
+        assertTrue(distance(found.apply(doubleArrayOf(0.0, 0.0, -2.0)), truth.apply(doubleArrayOf(0.0, 0.0, -2.0))) < 0.01)
+        assertTrue(found.angleDegreesTo(truth) < 0.3)
+    }
+
+    @Test fun trackerNeedsThreeAgreeingViewpoints() {
+        val truth = pose(0.0, .4, 0.0, 1.0, 0.0, 0.0)
+        val wrong = pose(0.0, 2.0, 0.0, -2.0, 0.0, 1.0)
+        val tracker = AlignmentTracker()
+        fun camera(n: Int) = pose(0.0, n * .2, 0.0, n * .1, 0.0, 0.0)
+        assertNull(tracker.add(reading(truth, camera(1), 1)))
+        assertNull("the same viewpoint must not count twice", tracker.add(reading(truth, camera(1), 2)))
+        assertNull(tracker.add(reading(wrong, camera(2), 3)))
+        assertNull(tracker.add(reading(truth, camera(3), 4)))
+        val found = tracker.add(reading(truth, camera(4), 5))
+        assertNotNull(found)
+        assertEquals(3, found!!.supporting)
+        assertTrue(distance(found.mapFromSession.t, truth.t) < 0.02)
+    }
+
+    @Test fun pointerLeadsToTheTargetInEveryDirection() {
+        // Identity view; 90 degree square projection in OpenGL column-major order.
+        val view = FloatArray(16) { if (it % 5 == 0) 1f else 0f }
+        val projection = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, -1f, -1f, 0f, 0f, -.1f, 0f)
+        fun at(x: Double, y: Double, z: Double) = Pointer.of(view, projection, doubleArrayOf(x, y, z), 1000, 1000)
+        at(.5, .5, -1.0).let { assertTrue(it.onScreen); assertEquals(750f, it.x, 1f); assertEquals(250f, it.y, 1f) }
+        assertTrue(at(0.0, 0.0, -1.0).arrived)
+        assertTrue(!at(0.0, 0.0, -3.0).arrived)
+        at(3.0, 0.0, -1.0).let { assertTrue(!it.onScreen); assertEquals(0f, it.angle, .01f) }
+        assertEquals(Math.PI / 2, at(0.0, -3.0, -1.0).angle.toDouble(), .01)
+        at(-1.0, 0.0, 2.0).let { assertTrue("behind is never on screen", !it.onScreen); assertEquals(Math.PI, Math.abs(it.angle.toDouble()), .01) }
+    }
+}

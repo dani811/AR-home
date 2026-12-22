@@ -42,7 +42,7 @@ jobs:
             --keep-map mobile-android/app/src/androidTest/assets/synthetic-depth-map.zip
       - name: Test, build and lint Android localizer
         working-directory: mobile-android
-        run: gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug -PisolatedInstall=true --stacktrace
+        run: gradle :finder-core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug -PisolatedInstall=true --stacktrace
       - name: Enable KVM for Android emulator
         if: github.event_name == 'push'
         run: |
@@ -52,14 +52,16 @@ jobs:
           test -r /dev/kvm && test -w /dev/kvm
       - name: Exercise production depth and PnP pipeline on Android
         if: github.event_name == 'push'
-        timeout-minutes: 15
+        timeout-minutes: 25
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 36
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: cd mobile-android && gradle :app:connectedDebugAndroidTest -PisolatedInstall=true --stacktrace
+          script: |
+            cd mobile-android && gradle :app:connectedDebugAndroidTest -PisolatedInstall=true --stacktrace
+            adb pull /sdcard/Download mobile-android/app/build/reports/androidTests/connected/screenshots
       - name: Verify isolated APK
         shell: bash
         run: |
@@ -68,8 +70,8 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk"
           "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > /tmp/apk-badging.txt
-          grep -F "package: name='io.arhome.capabilities.validation'" /tmp/apk-badging.txt
-          grep -F "application-label:'AR Home Localizer'" /tmp/apk-badging.txt
+          grep -F "package: name='io.arhome.finder.validation'" /tmp/apk-badging.txt
+          grep -F "application-label:'AR Home'" /tmp/apk-badging.txt
           sha256sum "$apk"
       - name: Upload debug APK
         uses: actions/upload-artifact@v4

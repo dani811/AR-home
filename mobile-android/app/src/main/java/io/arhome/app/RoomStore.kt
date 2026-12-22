@@ -1,0 +1,124 @@
+package io.arhome.app
+
+import android.content.Context
+import io.arhome.finder.RoomMap
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Position in metres, in the coordinate frame of its room map. */
+data class StoredItem(val id: String, val name: String, val note: String, val position: DoubleArray, val savedAt: Long)
+
+data class Trial(val itemId: String, val success: Boolean, val seconds: Double, val at: Long)
+
+/** Everything stays in app-private storage. Nothing is uploaded. */
+class Room(val directory: File) {
+    val id: String get() = directory.name
+    val capture = File(directory, "capture")
+    val mapFile = File(directory, "map.bin")
+    private val infoFile = File(directory, "room.json")
+    private val itemsFile = File(directory, "items.json")
+    private val trialsFile = File(directory, "trials.json")
+
+    val hasCapture get() = File(capture, "manifest.json").isFile
+    val hasMap get() = mapFile.isFile
+    val name: String get() = info().optString("name", "Habitación")
+    val createdAt: Long get() = info().optLong("createdAt")
+    /** Connected photos and total photos, or null before processing. */
+    val quality: Pair<Int, Int>? get() = info().takeIf { it.has("photos") }?.let { it.getInt("connected") to it.getInt("photos") }
+
+    private fun info() = runCatching { JSONObject(infoFile.readText()) }.getOrDefault(JSONObject())
+
+    fun create(name: String) {
+        check(directory.mkdirs() || directory.isDirectory)
+        write(infoFile, JSONObject().put("name", name).put("createdAt", System.currentTimeMillis()).toString())
+    }
+
+    fun saveMap(map: RoomMap) {
+        map.save(mapFile)
+        write(infoFile, info().put("photos", map.frames.size).put("connected", map.connectedFrames).toString())
+    }
+
+    fun thumbnail(itemId: String) = File(directory, "item-$itemId.jpg")
+
+    fun items(): List<StoredItem> = array(itemsFile).map {
+        val p = it.getJSONArray("position")
+        StoredItem(it.getString("id"), it.getString("name"), it.optString("note"), DoubleArray(3, p::getDouble), it.getLong("savedAt"))
+    }
+
+    fun save(items: List<StoredItem>) = write(itemsFile, JSONArray(items.map {
+        JSONObject().put("id", it.id).put("name", it.name).put("note", it.note)
+            .put("position", JSONArray(it.position.toList())).put("savedAt", it.savedAt)
+            .put("source", "ARCORE_HIT_TEST+XFEAT_JOINT_PNP_V1")
+    }).toString())
+
+    fun remove(item: StoredItem) { save(items().filter { it.id != item.id }); thumbnail(item.id).delete() }
+
+    fun trials(): List<Trial> = array(trialsFile).map {
+        Trial(it.getString("item"), it.getBoolean("success"), it.getDouble("seconds"), it.getLong("at"))
+    }
+
+    fun add(trial: Trial) = write(trialsFile, JSONArray((trials() + trial).map {
+        JSONObject().put("item", it.itemId).put("success", it.success).put("seconds", it.seconds).put("at", it.at)
+    }).toString())
+
+    fun export(output: OutputStream) = ZipOutputStream(output).use { zip ->
+        capture.walkTopDown().filter { it.isFile }.forEach { file ->
+            zip.putNextEntry(ZipEntry(file.relativeTo(capture).invariantSeparatorsPath))
+            file.inputStream().use { it.copyTo(zip) }
+            zip.closeEntry()
+        }
+    }
+
+    private fun array(file: File): List<JSONObject> {
+        if (!file.isFile) return emptyList()
+        val a = JSONArray(file.readText())
+        return List(a.length()) { a.getJSONObject(it) }
+    }
+
+    private fun write(file: File, text: String) {
+        val pending = File(file.path + ".tmp")
+        pending.writeText(text)
+        check(pending.renameTo(file)) { "No se pudo guardar ${file.name}" }
+    }
+}
+
+class RoomStore(context: Context) {
+    private val base = File(context.filesDir, "rooms").apply { mkdirs() }
+
+    fun rooms() = base.listFiles().orEmpty().filter { File(it, "room.json").isFile }.map(::Room).sortedByDescending { it.createdAt }
+    fun room(id: String) = Room(File(base, UUID.fromString(id).toString()))
+    fun newRoom(name: String) = Room(File(base, UUID.randomUUID().toString())).apply { create(name) }
+    fun delete(room: Room) = room.directory.deleteRecursively()
+
+    /** Imports a capture ZIP exported by this app or by the previous localizer. */
+    fun import(name: String, input: InputStream): Room {
+        // room.json is written last: until then the room is invisible to the rest of the app.
+        val room = Room(File(base, UUID.randomUUID().toString()))
+        try {
+            val root = room.capture.canonicalPath + File.separator
+            ZipInputStream(input.buffered()).use { zip ->
+                generateSequence { zip.nextEntry }.forEach { entry ->
+                    val target = File(room.capture, entry.name).canonicalFile
+                    require((target.path + File.separator).startsWith(root)) { "ZIP no válido" }
+                    if (entry.isDirectory) target.mkdirs() else {
+                        target.parentFile?.mkdirs()
+                        target.outputStream().use { zip.copyTo(it) }
+                    }
+                }
+            }
+            require(room.hasCapture) { "El ZIP no contiene un mapa de AR Home" }
+            room.create(name)
+            return room
+        } catch (e: Exception) {
+            delete(room)
+            throw e
+        }
+    }
+}

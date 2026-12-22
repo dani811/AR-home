@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "ar-home-capability-probe"
-include(":app")
+include(":app", ":finder-core")

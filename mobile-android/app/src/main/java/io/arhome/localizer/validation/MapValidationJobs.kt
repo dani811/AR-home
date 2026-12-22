@@ -24,7 +24,9 @@ object MapValidationJobs {
         check(snapshot.mkdirs())
         try {
             val digest = MessageDigest.getInstance("SHA-256")
-            val files = listOf(File(map.root, "manifest.json")) + map.keyframes.map { it.image }
+            val files = listOf(File(map.root, "manifest.json")) + map.keyframes.flatMap {
+                listOfNotNull(it.image, it.depth?.image, it.depth?.confidence)
+            }
             val root = map.root.canonicalFile.toPath()
             files.forEach { source ->
                 val path = source.canonicalFile.toPath()
