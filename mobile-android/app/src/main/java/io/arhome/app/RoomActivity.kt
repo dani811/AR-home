@@ -13,6 +13,7 @@ import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.widget.Button
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -28,6 +29,8 @@ class RoomActivity : Activity() {
     private lateinit var score: TextView
     private lateinit var retry: View
     private lateinit var weak: LinearLayout
+    private lateinit var exportButton: Button
+    private lateinit var exportNote: TextView
     private var query = ""
     private val handler = Handler(Looper.getMainLooper())
     private val poll = object : Runnable { override fun run() { render(); handler.postDelayed(this, 500) } }
@@ -53,11 +56,13 @@ class RoomActivity : Activity() {
         score = label("", 15f, MUTED); ready.put(score, 18)
         weak = column(); ready.put(weak, 20)
         root.put(ready)
-        root.put(action("Exportar el mapa (ZIP con fotos)", false) {
+        exportButton = action("", false) {
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("application/zip").putExtra(Intent.EXTRA_TITLE, "arhome-mapa.zip"), EXPORT)
-        }, 24)
+                .setType("application/zip").putExtra(Intent.EXTRA_TITLE, if (DiagnosticSession.enabled(this)) "arhome-mapa-diagnostico.zip" else "arhome-mapa.zip"), EXPORT)
+        }
+        root.put(exportButton, 24)
+        exportNote = label("", 14f, MUTED); root.put(exportNote, 4)
         root.put(action("Borrar la habitación", false) {
             AlertDialog.Builder(this).setTitle("¿Borrar ${room.name}?").setMessage("Se borran el mapa, las fotos y los objetos guardados.")
                 .setPositiveButton("Borrar") { _, _ -> RoomStore(this).delete(room); finish() }.setNegativeButton("Cancelar", null).show()
@@ -67,7 +72,13 @@ class RoomActivity : Activity() {
         if (room.hasCapture && (!room.hasMap || room.outdated)) Vision.process(this, room)
     }
 
-    override fun onResume() { super.onResume(); shown = null; handler.post(poll) }
+    override fun onResume() {
+        super.onResume()
+        val on = DiagnosticSession.enabled(this)
+        exportButton.text = if (on) "Exportar mapa y diagnóstico" else "Exportar el mapa"
+        exportNote.text = "El ZIP lleva fotos de tu casa" + if (on) ", los nombres de tus objetos y lo registrado al buscar." else "."
+        shown = null; handler.post(poll)
+    }
     override fun onPause() { handler.removeCallbacks(poll); super.onPause() }
 
     private fun render() {
@@ -132,9 +143,13 @@ class RoomActivity : Activity() {
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         val uri = data?.data
         if (request != EXPORT || result != RESULT_OK || uri == null) return
+        val app = applicationContext
         Vision.worker.execute {
-            val message = runCatching { contentResolver.openOutputStream(uri)!!.use(room::export) }
-                .fold({ "Mapa exportado. Contiene fotos de tu casa." }, { "No se pudo exportar: ${it.message}" })
+            val message = runCatching {
+                val report = if (DiagnosticSession.enabled(app)) DiagnosticSession.report(app, room) else null
+                contentResolver.openOutputStream(uri, "wt")!!.use { room.export(it, report) }
+            }
+                .fold({ "Exportado. Contiene fotos de tu casa." }, { "No se pudo exportar: ${it.message}" })
             runOnUiThread { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
         }
     }

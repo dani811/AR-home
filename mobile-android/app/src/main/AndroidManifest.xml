@@ -8,6 +8,7 @@
     <uses-feature android:name="android.hardware.wifi.rtt" android:required="false" />
 
     <application
+        android:name="io.arhome.app.ArHomeApplication"
         android:allowBackup="false"
         android:label="${appLabel}"
         android:supportsRtl="true"

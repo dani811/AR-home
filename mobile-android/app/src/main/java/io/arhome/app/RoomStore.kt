@@ -16,13 +16,15 @@ import org.json.JSONObject
 /** Position in metres, in the coordinate frame of its room map. */
 data class StoredItem(val id: String, val name: String, val note: String, val position: DoubleArray, val savedAt: Long)
 
-data class Trial(val itemId: String, val success: Boolean, val seconds: Double, val at: Long)
+/** [miss] is the user's own estimate of how far the circle was, empty on success. */
+data class Trial(val itemId: String, val success: Boolean, val seconds: Double, val at: Long, val miss: String = "")
 
 /** Everything stays in app-private storage. Nothing is uploaded. */
 class Room(val directory: File) {
     val id: String get() = directory.name
     val capture = File(directory, "capture")
     val mapFile = File(directory, "map.bin")
+    val diagnostics = File(directory, "diagnostics")
     private val infoFile = File(directory, "room.json")
     private val itemsFile = File(directory, "items.json")
     private val trialsFile = File(directory, "trials.json")
@@ -69,14 +71,24 @@ class Room(val directory: File) {
     fun remove(item: StoredItem) { save(items().filter { it.id != item.id }); thumbnail(item.id).delete() }
 
     fun trials(): List<Trial> = array(trialsFile).map {
-        Trial(it.getString("item"), it.getBoolean("success"), it.getDouble("seconds"), it.getLong("at"))
+        Trial(it.getString("item"), it.getBoolean("success"), it.getDouble("seconds"), it.getLong("at"), it.optString("miss"))
     }
 
     fun add(trial: Trial) = write(trialsFile, JSONArray((trials() + trial).map {
-        JSONObject().put("item", it.itemId).put("success", it.success).put("seconds", it.seconds).put("at", it.at)
+        JSONObject().put("item", it.itemId).put("success", it.success).put("seconds", it.seconds).put("at", it.at).put("miss", it.miss)
     }).toString())
 
-    fun export(output: OutputStream) = ZipOutputStream(output).use { zip ->
+    /** With a [report], the diagnostic sessions travel in the same ZIP. */
+    fun export(output: OutputStream, report: JSONObject? = null) = ZipOutputStream(output).use { zip ->
+        if (report != null) {
+            zip.putNextEntry(ZipEntry("diagnostics/report.json"))
+            zip.write(report.toString(2).toByteArray()); zip.closeEntry()
+            diagnostics.walkTopDown().filter { it.isFile }.forEach { file ->
+                zip.putNextEntry(ZipEntry("diagnostics/" + file.relativeTo(diagnostics).invariantSeparatorsPath))
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
         capture.walkTopDown().filter { it.isFile }.forEach { file ->
             zip.putNextEntry(ZipEntry(file.relativeTo(capture).invariantSeparatorsPath))
             file.inputStream().use { it.copyTo(zip) }
@@ -113,6 +125,7 @@ class RoomStore(context: Context) {
             val root = room.capture.canonicalPath + File.separator
             ZipInputStream(input.buffered()).use { zip ->
                 generateSequence { zip.nextEntry }.forEach { entry ->
+                    if (entry.name.startsWith("diagnostics/")) return@forEach
                     val target = File(room.capture, entry.name).canonicalFile
                     require((target.path + File.separator).startsWith(root)) { "ZIP no válido" }
                     if (entry.isDirectory) target.mkdirs() else {

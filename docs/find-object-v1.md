@@ -32,6 +32,16 @@ Las tres cifras salen de un prototipo en Python. El módulo `finder-core` se ha 
 - `app/io.arhome.app`: pantallas, cámara y almacenamiento privado.
 - `app/io.arhome.localizer`: localizador ORB anterior, accesible desde el inicio para comparar.
 
+## Modo diagnóstico
+
+Desactivado por defecto. La casilla del inicio registra cada sesión de cámara en el almacenamiento privado y **Exportar mapa y diagnóstico** lo añade al ZIP, en `diagnostics/`:
+
+- `report.json`: móvil, versiones, puntos por foto, objetos, resultados y cierres inesperados.
+- `<fecha>-<modo>/events.jsonl`: fotos aceptadas y descartadas, lecturas, acuerdo, medidas al guardar, flecha, respuestas y errores.
+- `<fecha>-<modo>/NNN.jpg`: imágenes que vio el reconocedor, para repetir la lectura en un ordenador.
+
+Guarda las 8 últimas sesiones de cada habitación y hasta 80 imágenes por sesión. Nada se envía solo. El ZIP contiene imágenes de la casa y no debe subirse a este repositorio.
+
 ## Prueba con una habitación real
 
 Las fotos de casas no se suben a este repositorio, que es público. En local:

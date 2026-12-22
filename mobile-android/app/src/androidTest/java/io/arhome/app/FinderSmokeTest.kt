@@ -56,6 +56,19 @@ class FinderSmokeTest {
             room.save(listOf(item))
             assertEquals("Taladro", room.items().single().name)
 
+            // Diagnostics: off by default, and an exported report must not break importing the map again.
+            assertNull(DiagnosticSession.start(context, room, "find"))
+            DiagnosticSession.enable(context, true)
+            val log = DiagnosticSession.start(context, room, "find")!!
+            log.log("reading", "pose" to aligned.mapFromSession, "nothing" to null, "bad" to Double.NaN)
+            assertEquals("000.jpg", log.image(ByteArray(640 * 480), 640, 480))
+            val zip = java.io.ByteArrayOutputStream().also { room.export(it, DiagnosticSession.report(context, room)) }.toByteArray()
+            val names = java.util.zip.ZipInputStream(zip.inputStream()).use { z -> generateSequence { z.nextEntry }.map { it.name }.toList() }
+            assertTrue(names.contains("diagnostics/report.json")); assertTrue(names.any { it.endsWith("events.jsonl") })
+            assertEquals(1, names.count { it == "manifest.json" })
+            val copy = store.import("Copia", zip.inputStream())
+            assertTrue(copy.hasCapture); assertTrue(!copy.diagnostics.exists()); store.delete(copy)
+
             val home = open(Intent(context, HomeActivity::class.java))
             assertTrue(texts(home).contains("Prueba")); picture("home"); close(home)
             repeat(5) { step ->
@@ -65,7 +78,7 @@ class FinderSmokeTest {
             val detail = open(RoomActivity.intent(context, room))
             SystemClock.sleep(1000)
             assertTrue(texts(detail).contains("Taladro")); picture("room"); close(detail)
-        } finally { store.delete(room) }
+        } finally { DiagnosticSession.enable(context, false); store.delete(room) }
     }
 
     private fun open(intent: Intent): Activity = instrumentation.startActivitySync(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

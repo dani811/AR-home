@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Toast
@@ -31,6 +32,12 @@ class HomeActivity : Activity() {
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT)
         }, 10)
+        root.put(CheckBox(this).apply {
+            text = "Modo diagnóstico"; textSize = 17f; setTextColor(INK); minHeight = dp(48)
+            isChecked = DiagnosticSession.enabled(context)
+            setOnCheckedChangeListener { _, on -> DiagnosticSession.enable(context, on) }
+        }, 20)
+        root.put(label("Apunta lo que hace la app y las imágenes que ve al buscar. Se queda en el móvil y solo sale cuando exportas el mapa.", 14f, MUTED))
         root.put(label("Localizador anterior (ORB)", 14f, MUTED).apply {
             setPadding(0, dp(14), 0, dp(14)); setOnClickListener { startActivity(Intent(this@HomeActivity, MapCaptureActivity::class.java)) }
         }, 12)

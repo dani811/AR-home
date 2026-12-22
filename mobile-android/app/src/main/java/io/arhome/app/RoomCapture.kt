@@ -17,13 +17,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Takes a photo only when the phone is steady and the view is new. */
-class RoomCapture(private val room: Room) {
+class RoomCapture(private val room: Room, private val diagnostic: DiagnosticSession? = null) {
     private val images = File(room.capture, "images").apply { check(mkdirs() || isDirectory) }
     private val seen = Coverage()
     private var last: RigidPose? = null
     private val keyframes = JSONArray()
     private val startedAt = Instant.now().toString()
     private var previous: Pair<RigidPose, Long>? = null
+    private var blurred = 0
 
     @Volatile var count = 0
         private set
@@ -57,11 +58,17 @@ class RoomCapture(private val room: Room) {
         // Motion blur in pixels at one metre: how far the scene slides while the shutter is open.
         val blur = (turnRate + speed) * frame.camera.imageIntrinsics.focalLength[0] * exposureSeconds(frame)
         if (blur > MAX_BLUR_PX) {
+            blurred++
             guidance = if (turned > LOST_OVERLAP_DEGREES) "Vas muy rápido: vuelve un poco atrás y para" else "Quieto un instante…"
             return
         }
         try {
             frame.acquireCameraImage().use { save(it, frame, pose) }
+            diagnostic?.log("photo", "id" to count - 1, "blurPx" to blur, "exposureMs" to exposureSeconds(frame) * 1000,
+                "moved" to if (count > 1) moved else null, "turned" to if (count > 1) turned else null,
+                "framesTooFast" to blurred, "grade" to seen.grade(pose), "lap" to Coverage.lapOf(Coverage.direction(pose).second).name,
+                "done" to Coverage.Lap.entries.map { coverage.fraction(it) })
+            blurred = 0
         } catch (_: NotYetAvailableException) { return }
         guidance = advice(pose)
     }

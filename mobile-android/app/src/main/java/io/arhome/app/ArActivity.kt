@@ -72,6 +72,10 @@ class ArActivity : Activity() {
     private var lastUiNs = 0L
     private var searchStartedNs = 0L
     private var arrived = false
+    private var diagnostic: DiagnosticSession? = null
+    private var lastTracking = ""
+    private var lastPointerNs = 0L
+    private val sources = ArrayList<String>()
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -79,6 +83,9 @@ class ArActivity : Activity() {
         room = RoomStore(this).room(intent.getStringExtra(ROOM)!!)
         item = intent.getStringExtra(ITEM)?.let { id -> room.items().first { it.id == id } }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        diagnostic = DiagnosticSession.start(this, room, mode)
+        item?.let { diagnostic?.log("target", "id" to it.id, "name" to it.name, "position" to it.position) }
 
         stage = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         overlay = OverlayView(this).apply { label = item?.name.orEmpty() }
@@ -123,7 +130,7 @@ class ArActivity : Activity() {
             try {
                 val loaded = RoomMap.load(room.mapFile)
                 locator = RoomLocator(Vision.engine(app), loaded); map = loaded
-            } catch (e: Throwable) { failure = "No se pudo abrir el mapa: ${e.message}" }
+            } catch (e: Throwable) { fail("No se pudo abrir el mapa: ${e.message}", e) }
         }
     }
 
@@ -142,6 +149,7 @@ class ArActivity : Activity() {
             current.resume()
             camera?.onResume()
         } catch (e: Exception) {
+            diagnostic?.log("error", "stack" to e.stackTraceToString().take(6000))
             say("No se puede usar la cámara AR", "${e.javaClass.simpleName}: ${e.message.orEmpty()}")
         }
     }
@@ -164,8 +172,11 @@ class ArActivity : Activity() {
                 else Config.DepthMode.DISABLED
         })
         session = created
-        if (mode == MAP) capture = RoomCapture(room)
-        camera = ArCameraView(this, created, ::onFrame) { e -> failure = "${e.javaClass.simpleName}: ${e.message.orEmpty()}" }
+        diagnostic?.log("camera", "image" to created.cameraConfig.imageSize, "texture" to created.cameraConfig.textureSize,
+            "fps" to created.cameraConfig.fpsRange, "depthMode" to created.config.depthMode,
+            "depthSupported" to created.isDepthModeSupported(Config.DepthMode.AUTOMATIC))
+        if (mode == MAP) capture = RoomCapture(room, diagnostic)
+        camera = ArCameraView(this, created, ::onFrame) { e -> fail("${e.javaClass.simpleName}: ${e.message.orEmpty()}", e) }
         stage.addView(camera, 0)
         return created
     }
@@ -184,11 +195,21 @@ class ArActivity : Activity() {
         super.onDestroy()
     }
 
+    /** Remembered for the screen; logged once per distinct message. */
+    private fun fail(message: String, error: Throwable) {
+        if (failure != message) diagnostic?.log("error", "message" to message, "stack" to error.stackTraceToString().take(6000))
+        failure = message
+    }
+
     // ---- Render thread ----
 
     private fun onFrame(frame: Frame, width: Int, height: Int) {
         val tracking = frame.camera.trackingState == TrackingState.TRACKING
         var pointer: Pointer? = null
+        if (diagnostic != null) {
+            val now = "${frame.camera.trackingState} ${frame.camera.trackingFailureReason}"
+            if (now != lastTracking) { lastTracking = now; diagnostic?.log("tracking", "state" to now) }
+        }
         if (tracking) when (mode) {
             MAP -> capture?.onFrame(frame)
             else -> {
@@ -198,6 +219,11 @@ class ArActivity : Activity() {
                     val view = FloatArray(16); val projection = FloatArray(16)
                     frame.camera.getViewMatrix(view, 0); frame.camera.getProjectionMatrix(projection, 0, .05f, 50f)
                     pointer = Pointer.of(view, projection, alignment.sessionFromMap.apply(item!!.position), width, height)
+                    if (frame.timestamp - lastPointerNs > 500_000_000L) {
+                        lastPointerNs = frame.timestamp
+                        diagnostic?.log("pointer", "onScreen" to pointer.onScreen, "x" to pointer.x / width, "y" to pointer.y / height,
+                            "meters" to pointer.meters, "arrived" to pointer.arrived, "camera" to frame.camera.pose.toRigid())
+                    }
                 }
                 if (saveRequested) place(frame, width, height)
             }
@@ -220,33 +246,49 @@ class ArActivity : Activity() {
         val app = applicationContext
         Vision.worker.execute {
             try {
-                if (!closed) ready.locate(Vision.engine(app).extract(gray, XFeatEngine.WIDTH, XFeatEngine.HEIGHT), k)
-                    ?.let { tracker.add(SessionReading(pose, it, timestamp)) }
+                if (!closed) {
+                    val begin = System.nanoTime()
+                    val features = Vision.engine(app).extract(gray, XFeatEngine.WIDTH, XFeatEngine.HEIGHT)
+                    val extracted = System.nanoTime()
+                    val reading = ready.locate(features, k)
+                    val located = System.nanoTime()
+                    reading?.let { tracker.add(SessionReading(pose, it, timestamp)) }
+                    diagnostic?.let { log ->
+                        val a = tracker.current
+                        log.log("reading", "image" to log.image(gray, XFeatEngine.WIDTH, XFeatEngine.HEIGHT), "features" to features.count,
+                            "matches" to ready.lastMatches, "inliers" to ready.lastInliers, "extractMs" to (extracted - begin) / 1_000_000,
+                            "locateMs" to (located - extracted) / 1_000_000, "k" to listOf(k.fx, k.fy, k.cx, k.cy),
+                            "sessionFromCamera" to pose, "mapFromCamera" to reading?.mapFromCamera,
+                            "mapFromSession" to a?.mapFromSession, "supporting" to a?.supporting, "considered" to a?.considered)
+                    }
+                }
             } catch (e: Throwable) {
-                failure = "Error al reconocer: ${e.message}"
+                fail("Error al reconocer: ${e.message}", e)
             } finally { busy = false }
         }
     }
 
     private fun place(frame: Frame, width: Int, height: Int) {
         val alignment = tracker.current
-        if (alignment == null) { saveRequested = false; samples.clear(); sampledFrames = 0; return }
+        if (alignment == null) { saveRequested = false; samples.clear(); sources.clear(); sampledFrames = 0; return }
         val pose = frame.camera.pose.toRigid()
         val hit = frame.hitTest(width / 2f, height / 2f).firstOrNull {
             val t = it.trackable
             it.distance in 0.15f..6f && (t is DepthPoint || t is Point || (t is Plane && t.isPoseInPolygon(it.hitPose)))
-        }?.hitPose?.translation?.let { t -> DoubleArray(3) { t[it].toDouble() } }
+        }?.also { sources += it.trackable.javaClass.simpleName }?.hitPose?.translation?.let { t -> DoubleArray(3) { t[it].toDouble() } }
         val mapped = hit ?: run {
             // Nothing measured live: use the distance to the mapped surface behind the crosshair.
             val ray = frame.screenRay(width / 2f, height / 2f)
             val camera = alignment.mapFromSession.compose(pose)
-            map?.distanceAlong(camera.t, alignment.mapFromSession.rotate(ray))?.let { d -> DoubleArray(3) { pose.t[it] + ray[it] * d } }
+            map?.distanceAlong(camera.t, alignment.mapFromSession.rotate(ray))?.also { sources += "map" }?.let { d -> DoubleArray(3) { pose.t[it] + ray[it] * d } }
         }
         // One depth value can be far off on smooth furniture: measure for a moment and keep the median.
         if (mapped != null) samples += distance(mapped, pose.t) to alignment.mapFromSession.apply(mapped)
         if (++sampledFrames < SAMPLE_FRAMES) return
         val measured = samples.sortedBy { it.first }
-        saveRequested = false; samples.clear(); sampledFrames = 0
+        diagnostic?.log("measure", "meters" to samples.map { it.first }, "sources" to sources.toList(), "supporting" to alignment.supporting,
+            "chosen" to measured.getOrNull(measured.size / 2)?.second, "sessionFromCamera" to pose, "mapFromSession" to alignment.mapFromSession)
+        saveRequested = false; samples.clear(); sources.clear(); sampledFrames = 0
         if (measured.size < SAMPLE_FRAMES / 3) {
             runOnUiThread { say("No puedo medir la distancia", "Muévete un poco de lado, apuntando al sitio, y vuelve a pulsar.") }
             return
@@ -288,6 +330,7 @@ class ArActivity : Activity() {
             arrived = true
             overlay.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             answers.visibility = View.VISIBLE
+            diagnostic?.log("arrived", "meters" to pointer.meters)
         }
         if (System.currentTimeMillis() < holdMessageUntil) return
         val problem = failure
@@ -339,6 +382,7 @@ class ArActivity : Activity() {
                     note.text.toString().trim(), position, System.currentTimeMillis())
                 try {
                     room.save(room.items() + saved)
+                    diagnostic?.log("saved", "id" to saved.id, "name" to saved.name, "note" to saved.note, "position" to saved.position)
                     picture?.let { savePicture(saved, it) }
                     say("Guardado: ${saved.name}", "Puedes guardar otro o volver atrás.")
                 } catch (e: Exception) { say("No se pudo guardar", e.message.orEmpty()) }
@@ -353,8 +397,16 @@ class ArActivity : Activity() {
     }
 
     private fun answer(success: Boolean) {
-        val now = lastUiNs
-        room.add(Trial(item!!.id, success, (now - searchStartedNs) / 1e9, System.currentTimeMillis()))
+        if (success) return record(true, "")
+        val options = arrayOf("Menos de un palmo (20 cm)", "Entre 20 y 50 cm", "Más de 50 cm", "En otro sitio")
+        AlertDialog.Builder(this).setTitle("¿Cuánto se desvía el círculo?")
+            .setItems(options) { _, n -> record(false, options[n]) }.setNegativeButton("Seguir mirando", null).show()
+    }
+
+    private fun record(success: Boolean, miss: String) {
+        val seconds = (lastUiNs - searchStartedNs) / 1e9
+        diagnostic?.log("answer", "success" to success, "miss" to miss, "seconds" to seconds)
+        room.add(Trial(item!!.id, success, seconds, System.currentTimeMillis(), miss))
         finish()
     }
 
