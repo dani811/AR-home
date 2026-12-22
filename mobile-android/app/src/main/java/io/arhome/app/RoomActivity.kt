@@ -4,12 +4,16 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -23,6 +27,7 @@ class RoomActivity : Activity() {
     private lateinit var list: LinearLayout
     private lateinit var score: TextView
     private lateinit var retry: View
+    private lateinit var weak: LinearLayout
     private var query = ""
     private val handler = Handler(Looper.getMainLooper())
     private val poll = object : Runnable { override fun run() { render(); handler.postDelayed(this, 500) } }
@@ -46,6 +51,7 @@ class RoomActivity : Activity() {
         }, 16)
         list = column(); ready.put(list, 4)
         score = label("", 15f, MUTED); ready.put(score, 18)
+        weak = column(); ready.put(weak, 20)
         root.put(ready)
         root.put(action("Exportar el mapa (ZIP con fotos)", false) {
             @Suppress("DEPRECATION")
@@ -58,7 +64,7 @@ class RoomActivity : Activity() {
         }, 10)
         setContentView(ScrollView(this).apply { setBackgroundColor(PAPER); addView(root); keepClearOfBars() })
         lightBars()
-        if (!room.hasMap && room.hasCapture) Vision.process(this, room)
+        if (room.hasCapture && (!room.hasMap || room.outdated)) Vision.process(this, room)
     }
 
     override fun onResume() { super.onResume(); shown = null; handler.post(poll) }
@@ -72,7 +78,7 @@ class RoomActivity : Activity() {
         ready.visibility = if (room.hasMap && working == null) View.VISIBLE else View.GONE
         retry.visibility = if (!room.hasMap && working == null) View.VISIBLE else View.GONE
         status.text = when {
-            working != null -> "$working\nPuedes esperar aquí; tarda más cuantas más fotos haya."
+            working != null -> "$working\nPuedes esperar aquí; tarda más cuantas más fotos haya." + if (room.outdated) "\nEstoy mejorando este mapa; tus objetos se conservan." else ""
             error != null -> "No se pudo procesar: $error"
             else -> room.quality?.let { (connected, all) ->
                 "$connected de $all fotos útiles." + if (connected * 10 < all * 7)
@@ -97,6 +103,23 @@ class RoomActivity : Activity() {
             card.put(label(item.name, 18f, bold = true))
             card.put(label(if (item.note.isEmpty()) "Toca para buscarlo" else item.note, 15f, MUTED), 2)
             list.put(card, 10)
+        }
+        weak.removeAllViews()
+        val photos = room.weakPhotos.take(6)
+        if (photos.isNotEmpty()) {
+            weak.put(label("Zonas flojas", 18f, bold = true))
+            weak.put(label("Aquí hay poco donde fijarse. Si guardas algo cerca, encuadra también lo que haya alrededor.", 15f, MUTED), 2)
+            for (line in photos.chunked(3)) {
+                val strip = row()
+                line.forEach { file ->
+                    strip.addView(ImageView(this).apply {
+                        val raw = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = 2 })
+                        if (raw != null) setImageBitmap(Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(90f) }, true))
+                        adjustViewBounds = true; contentDescription = "Zona con pocos detalles"
+                    }, LinearLayout.LayoutParams(dp(92), LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
+                }
+                weak.put(strip, 8)
+            }
         }
         val trials = room.trials()
         score.text = if (trials.isEmpty()) "Mantén pulsado un objeto para quitarlo." else

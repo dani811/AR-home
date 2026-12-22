@@ -37,6 +37,7 @@ import io.arhome.finder.RoomLocator
 import io.arhome.finder.RoomMap
 import io.arhome.finder.SessionReading
 import io.arhome.finder.XFeatEngine
+import io.arhome.finder.distance
 import java.util.UUID
 
 class ArActivity : Activity() {
@@ -62,7 +63,10 @@ class ArActivity : Activity() {
     @Volatile private var locator: RoomLocator? = null
     @Volatile private var busy = false
     @Volatile private var closed = false
+    /** Render thread only, except for the request itself: distances measured while the user holds still. */
     @Volatile private var saveRequested = false
+    private val samples = ArrayList<Pair<Double, DoubleArray>>()
+    private var sampledFrames = 0
     @Volatile private var failure: String? = null
     private var lastAttemptNs = 0L
     private var lastUiNs = 0L
@@ -98,7 +102,7 @@ class ArActivity : Activity() {
         setContentView(stage)
 
         when (mode) {
-            MAP -> { main.text = "Terminar"; enable(false); overlay.coverage = IntArray(RoomCapture.SECTORS) }
+            MAP -> { main.text = "Terminar"; enable(false) }
             SAVE -> { main.text = "Guardar aquí"; enable(false); overlay.crosshair = true }
             FIND -> {
                 main.visibility = View.GONE
@@ -195,7 +199,7 @@ class ArActivity : Activity() {
                     frame.camera.getViewMatrix(view, 0); frame.camera.getProjectionMatrix(projection, 0, .05f, 50f)
                     pointer = Pointer.of(view, projection, alignment.sessionFromMap.apply(item!!.position), width, height)
                 }
-                if (saveRequested) { saveRequested = false; place(frame, width, height) }
+                if (saveRequested) place(frame, width, height)
             }
         }
         if (frame.timestamp - lastUiNs < 33_000_000L) return
@@ -225,7 +229,8 @@ class ArActivity : Activity() {
     }
 
     private fun place(frame: Frame, width: Int, height: Int) {
-        val alignment = tracker.current ?: return
+        val alignment = tracker.current
+        if (alignment == null) { saveRequested = false; samples.clear(); sampledFrames = 0; return }
         val pose = frame.camera.pose.toRigid()
         val hit = frame.hitTest(width / 2f, height / 2f).firstOrNull {
             val t = it.trackable
@@ -237,12 +242,17 @@ class ArActivity : Activity() {
             val camera = alignment.mapFromSession.compose(pose)
             map?.distanceAlong(camera.t, alignment.mapFromSession.rotate(ray))?.let { d -> DoubleArray(3) { pose.t[it] + ray[it] * d } }
         }
-        if (mapped == null) {
+        // One depth value can be far off on smooth furniture: measure for a moment and keep the median.
+        if (mapped != null) samples += distance(mapped, pose.t) to alignment.mapFromSession.apply(mapped)
+        if (++sampledFrames < SAMPLE_FRAMES) return
+        val measured = samples.sortedBy { it.first }
+        saveRequested = false; samples.clear(); sampledFrames = 0
+        if (measured.size < SAMPLE_FRAMES / 3) {
             runOnUiThread { say("No puedo medir la distancia", "Muévete un poco de lado, apuntando al sitio, y vuelve a pulsar.") }
             return
         }
+        val position = measured[measured.size / 2].second
         val picture = try { frame.acquireCameraImage().use { it.jpeg(85) } } catch (_: NotYetAvailableException) { null }
-        val position = alignment.mapFromSession.apply(mapped)
         runOnUiThread { if (!closed) askItem(position, picture) }
     }
 
@@ -267,7 +277,7 @@ class ArActivity : Activity() {
 
     private fun render(reason: TrackingFailureReason?, pointer: Pointer?) {
         overlay.pointer = pointer
-        capture?.let { overlay.coverage = it.coverage }
+        capture?.let { overlay.coverage = it.coverage; overlay.heading = it.heading }
         overlay.invalidate()
         val alignment = tracker.current
         when (mode) {
@@ -291,8 +301,7 @@ class ArActivity : Activity() {
                 else -> "Preparando la cámara…" to "Mueve el móvil despacio de lado."
             }
             mode == MAP -> capture?.let { c ->
-                c.guidance to "${c.count} fotos. Verde: bien vista. Ámbar: falta moverse de lado." +
-                    if (c.count < RoomCapture.MIN_PHOTOS) " Mínimo ${RoomCapture.MIN_PHOTOS}." else " Da la vuelta completa."
+                c.guidance to "${c.count} fotos. Verde: bien. Ámbar: falta un pasito de lado. El punto blanco es hacia donde miras."
             } ?: ("" to "")
             locator == null -> "Abriendo el mapa…" to ""
             alignment == null -> "Buscando dónde estás…" to
@@ -308,7 +317,7 @@ class ArActivity : Activity() {
 
     private fun onMain() {
         when (mode) {
-            SAVE -> saveRequested = true
+            SAVE -> { say("Midiendo…", "Mantén la cruz sobre el sitio."); saveRequested = true }
             MAP -> try {
                 val done = capture ?: return
                 // Stop the render thread first so no photo is written while the manifest is closed.
@@ -353,6 +362,7 @@ class ArActivity : Activity() {
         const val MAP = "map"
         const val SAVE = "save"
         const val FIND = "find"
+        private const val SAMPLE_FRAMES = 24
         private const val MODE = "mode"
         private const val ROOM = "room"
         private const val ITEM = "item"

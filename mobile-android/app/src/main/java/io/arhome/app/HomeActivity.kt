@@ -23,8 +23,10 @@ class HomeActivity : Activity() {
         list = column()
         root.put(list, 16)
         root.put(action("Mapear una habitación") { askName("Nueva habitación") { name ->
-            startActivity(ArActivity.intent(this, ArActivity.MAP, store.newRoom(name)))
+            val room = store.newRoom(name)
+            startActivity(if (TutorialActivity.seen(this)) ArActivity.intent(this, ArActivity.MAP, room) else TutorialActivity.intent(this, room))
         } }, 20)
+        root.put(action("Cómo se mapea", false) { startActivity(TutorialActivity.intent(this)) }, 10)
         root.put(action("Importar un mapa (ZIP)", false) {
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT)

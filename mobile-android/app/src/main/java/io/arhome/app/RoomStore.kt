@@ -2,6 +2,7 @@ package io.arhome.app
 
 import android.content.Context
 import io.arhome.finder.RoomMap
+import io.arhome.finder.RoomMapBuilder
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -33,6 +34,12 @@ class Room(val directory: File) {
     /** Connected photos and total photos, or null before processing. */
     val quality: Pair<Int, Int>? get() = info().takeIf { it.has("photos") }?.let { it.getInt("connected") to it.getInt("photos") }
 
+    /** Maps made by an older version improve by processing the same photos again. Saved items keep their position. */
+    val outdated get() = hasMap && hasCapture && info().optInt("mapVersion", 1) < RoomMapBuilder.VERSION
+    val weakPhotos: List<File> get() = info().optJSONArray("weak")?.let { a ->
+        List(a.length()) { File(capture, "images/${a.getString(it)}.jpg") }.filter { it.isFile }
+    }.orEmpty()
+
     private fun info() = runCatching { JSONObject(infoFile.readText()) }.getOrDefault(JSONObject())
 
     fun create(name: String) {
@@ -42,7 +49,8 @@ class Room(val directory: File) {
 
     fun saveMap(map: RoomMap) {
         map.save(mapFile)
-        write(infoFile, info().put("photos", map.frames.size).put("connected", map.connectedFrames).toString())
+        write(infoFile, info().put("photos", map.frames.size).put("connected", map.connectedFrames)
+            .put("mapVersion", RoomMapBuilder.VERSION).put("weak", JSONArray(map.weakFrames)).toString())
     }
 
     fun thumbnail(itemId: String) = File(directory, "item-$itemId.jpg")

@@ -78,4 +78,29 @@ class GeometryTest {
         assertEquals(Math.PI / 2, at(0.0, -3.0, -1.0).angle.toDouble(), .01)
         at(-1.0, 0.0, 2.0).let { assertTrue("behind is never on screen", !it.onScreen); assertEquals(Math.PI, Math.abs(it.angle.toDouble()), .01) }
     }
+
+    private fun looking(yaw: Double, pitch: Double, x: Double = 0.0): RigidPose {
+        val turn = RigidPose(RigidPose.rotation(doubleArrayOf(0.0, Math.toRadians(-yaw), 0.0)), doubleArrayOf(x, 0.0, 0.0))
+        return turn.compose(pose(Math.toRadians(pitch), 0.0, 0.0, 0.0, 0.0, 0.0))
+    }
+
+    @Test fun coverageAsksForTheThreeLapsInOrder() {
+        val (yaw, pitch) = Coverage.direction(looking(90.0, 40.0))
+        assertEquals(Math.PI / 2, yaw, 1e-6); assertEquals(40.0, pitch, 1e-6)
+        val c = Coverage()
+        for (a in 0 until 360 step 10) c.add(looking(a.toDouble(), 0.0))
+        assertEquals("turning on the spot is not enough", Coverage.Lap.FRONT, c.state().next)
+        for (a in 0 until 360 step 10) c.add(looking(a.toDouble(), 0.0, .25))
+        assertEquals(Coverage.Lap.DOWN, c.state().next)
+        for (a in 0 until 360 step 15) { c.add(looking(a.toDouble(), -45.0)); c.add(looking(a.toDouble(), -45.0, .25)) }
+        assertEquals(Coverage.Lap.UP, c.state().next)
+        for (a in 0 until 360 step 30) c.add(looking(a.toDouble(), 45.0))
+        assertNull(c.state().next)
+    }
+
+    @Test fun theEndOfTheWalkIsComparedWithItsBeginning() {
+        val poses = (0..40).map { looking(it * 9.0, 0.0, if (it % 2 == 0) 0.0 else .2) }
+        assertTrue(39 in RoomMapBuilder.partners(poses, 0))
+        assertTrue(20 !in RoomMapBuilder.partners(poses, 0))
+    }
 }

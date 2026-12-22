@@ -20,6 +20,9 @@ class RoomMap(val frames: List<MapFrame>) {
     /** Photos with enough 3D support to help a later localization. */
     val connectedFrames: Int get() = frames.count { it.pointCount >= MIN_CONNECTED_POINTS }
 
+    /** Photos of zones where recognition has little to hold on to, worst first. */
+    val weakFrames: List<String> get() = frames.filter { it.pointCount < WEAK_POINTS }.sortedBy { it.pointCount }.map { it.id }
+
     /** Distance to the mapped surface along a ray in map coordinates, or null when nothing was mapped there. */
     fun distanceAlong(origin: DoubleArray, direction: DoubleArray): Double? {
         val length = norm(direction)
@@ -54,6 +57,7 @@ class RoomMap(val frames: List<MapFrame>) {
         private const val COS_RAY = 0.9976 // 4 degrees
         private const val MAGIC = 0x41524832
         const val MIN_CONNECTED_POINTS = 60
+        const val WEAK_POINTS = 150
 
         fun load(file: File): RoomMap = DataInputStream(file.inputStream().buffered(1 shl 16)).use { input ->
             require(input.readInt() == MAGIC) { "Formato de mapa desconocido" }
@@ -80,10 +84,8 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
         val points = photos.map { FloatArray(it.features.count * 3) { Float.NaN } }
         val angles = photos.map { FloatArray(it.features.count) }
         for (i in photos.indices) {
-            for (j in i + 1..minOf(i + WINDOW, photos.lastIndex)) {
+            for (j in partners(photos.map { it.mapFromCamera }, i)) {
                 val a = photos[i]; val b = photos[j]
-                if (distance(a.mapFromCamera.t, b.mapFromCamera.t) !in MIN_BASELINE..MAX_BASELINE) continue
-                if (a.mapFromCamera.angleDegreesTo(b.mapFromCamera) > MAX_ROTATION) continue
                 val pairs = engine.match(a.features, b.features)
                 if (pairs.size / 2 < MIN_MATCHES) continue
                 for (n in pairs.indices step 2) {
@@ -101,7 +103,11 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
     }
 
     companion object {
+        /** Increase when a stored capture would produce a better map if processed again. */
+        const val VERSION = 2
         const val WINDOW = 10
+        const val MAX_REVISITS = 10
+        const val MAX_REVISIT_ROTATION = 45.0
         const val MIN_BASELINE = 0.10
         const val MAX_BASELINE = 1.5
         const val MAX_ROTATION = 60.0
@@ -109,6 +115,18 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
         const val MIN_ANGLE = 1.5
         const val MAX_REPROJECTION = 4.0
         const val MAX_DEPTH = 8.0
+
+        /**
+         * Later photos worth comparing with photo [i]: the next ones plus those that look the same way after going
+         * around, so the end of the walk is tied to its beginning and the floor and ceiling laps to the middle one.
+         */
+        internal fun partners(poses: List<RigidPose>, i: Int): List<Int> {
+            val usable = (i + 1..poses.lastIndex).filter { distance(poses[i].t, poses[it].t) in MIN_BASELINE..MAX_BASELINE }
+            val near = usable.filter { it - i <= WINDOW && poses[i].angleDegreesTo(poses[it]) <= MAX_ROTATION }
+            val again = usable.filter { it - i > WINDOW }.map { it to poses[i].angleDegreesTo(poses[it]) }
+                .filter { it.second <= MAX_REVISIT_ROTATION }.sortedBy { it.second }.take(MAX_REVISITS).map { it.first }
+            return near + again
+        }
 
         /** Midpoint of both viewing rays plus their angle in degrees, or null when the geometry is unreliable. */
         internal fun triangulate(a: Photo, p: Int, b: Photo, q: Int): Pair<DoubleArray, Double>? {

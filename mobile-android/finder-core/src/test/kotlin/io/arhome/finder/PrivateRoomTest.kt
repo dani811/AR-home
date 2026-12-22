@@ -42,6 +42,17 @@ class PrivateRoomTest {
             }
             println("features: ${(System.nanoTime() - started) / 1_000_000 / photos.size} ms/photo")
 
+            // Every fourth photo is hidden from the map and located on its own.
+            started = System.nanoTime()
+            val hidden = photos.filterIndexed { n, _ -> n % 4 == 1 }
+            val known = RoomMapBuilder(engine).build(photos.filterIndexed { n, _ -> n % 4 != 1 })
+            println("reserved map ${(System.nanoTime() - started) / 1_000_000} ms, weak ${known.weakFrames}")
+            val alone = RoomLocator(engine, known)
+            val errors = hidden.map { p -> alone.locate(p.features, p.k)?.let { distance(it.mapFromCamera.t, p.mapFromCamera.t) } }
+            println("reserved photos: " + errors.joinToString { e -> e?.let { "%.2f".format(it) } ?: "none" })
+            assertTrue(errors.count { it != null && it < 0.30 } * 10 >= errors.size * 7)
+            if (System.getenv("ARHOME_SECOND_PASS") == "no") return
+
             // Second pass over the room is only seen by the locator.
             val split = 25
             started = System.nanoTime()

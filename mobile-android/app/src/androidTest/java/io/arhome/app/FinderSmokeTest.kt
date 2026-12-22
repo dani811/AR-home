@@ -58,6 +58,10 @@ class FinderSmokeTest {
 
             val home = open(Intent(context, HomeActivity::class.java))
             assertTrue(texts(home).contains("Prueba")); picture("home"); close(home)
+            repeat(5) { step ->
+                val page = open(TutorialActivity.intent(context, step = step)); SystemClock.sleep(3000)
+                picture("tutorial-${step + 1}"); close(page)
+            }
             val detail = open(RoomActivity.intent(context, room))
             SystemClock.sleep(1000)
             assertTrue(texts(detail).contains("Taladro")); picture("room"); close(detail)

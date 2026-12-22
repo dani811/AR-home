@@ -7,38 +7,39 @@ import android.media.Image
 import com.google.ar.core.Frame
 import com.google.ar.core.ImageMetadata
 import com.google.ar.core.exceptions.NotYetAvailableException
+import io.arhome.finder.Coverage
 import io.arhome.finder.RigidPose
 import io.arhome.finder.distance
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Instant
-import kotlin.math.PI
-import kotlin.math.atan2
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** Takes a photo only when the phone is steady and the view is new. */
 class RoomCapture(private val room: Room) {
-    private class Shot(val pose: RigidPose, val yaw: Double)
-
     private val images = File(room.capture, "images").apply { check(mkdirs() || isDirectory) }
-    private val shots = ArrayList<Shot>()
+    private val seen = Coverage()
+    private var last: RigidPose? = null
     private val keyframes = JSONArray()
     private val startedAt = Instant.now().toString()
     private var previous: Pair<RigidPose, Long>? = null
 
     @Volatile var count = 0
         private set
-    @Volatile var guidance = "Apunta a una pared con cosas y muévete despacio de lado."
+    @Volatile var guidance = "Vuelta 1 de 3: mira al frente y muévete despacio de lado"
         private set
-    /** 0 = not seen, 1 = seen while only turning, 2 = seen from two separate positions. */
-    @Volatile var coverage = IntArray(SECTORS)
+    @Volatile var coverage = seen.state()
+        private set
+    /** Camera direction, so the user can see where the gaps are. */
+    @Volatile var heading: Pair<Double, Double>? = null
         private set
     val finished get() = count >= MAX_PHOTOS
 
     fun onFrame(frame: Frame) {
         if (finished) { guidance = "Ya hay $MAX_PHOTOS fotos. Pulsa Terminar."; return }
         val pose = frame.camera.pose.toRigid()
+        heading = Coverage.direction(pose)
         val before = previous
         previous = pose to frame.timestamp
         if (before == null) return
@@ -47,11 +48,10 @@ class RoomCapture(private val room: Room) {
         val turnRate = Math.toRadians(before.first.angleDegreesTo(pose)) / seconds
         val speed = distance(before.first.t, pose.t) / seconds
 
-        val last = shots.lastOrNull()
-        val moved = last?.let { distance(it.pose.t, pose.t) } ?: Double.MAX_VALUE
-        val turned = last?.pose?.angleDegreesTo(pose) ?: Double.MAX_VALUE
+        val moved = last?.let { distance(it.t, pose.t) } ?: Double.MAX_VALUE
+        val turned = last?.angleDegreesTo(pose) ?: Double.MAX_VALUE
         if (moved < NEW_VIEW_METERS && turned < NEW_VIEW_DEGREES) {
-            if (count > 0) guidance = if (turnRate > FAST_TURN) "Más despacio" else advice()
+            if (count > 0) guidance = if (turnRate > FAST_TURN) "Más despacio" else advice(pose)
             return
         }
         // Motion blur in pixels at one metre: how far the scene slides while the shutter is open.
@@ -63,7 +63,7 @@ class RoomCapture(private val room: Room) {
         try {
             frame.acquireCameraImage().use { save(it, frame, pose) }
         } catch (_: NotYetAvailableException) { return }
-        guidance = advice()
+        guidance = advice(pose)
     }
 
     private fun save(image: Image, frame: Frame, pose: RigidPose) {
@@ -77,28 +77,23 @@ class RoomCapture(private val room: Room) {
             .put("intrinsics", JSONObject().put("focalLengthPixels", JSONArray(k.focalLength.toList()))
                 .put("principalPointPixels", JSONArray(k.principalPoint.toList()))
                 .put("imageDimensionsPixels", JSONArray(k.imageDimensions.toList()))))
-        val forward = pose.rotate(doubleArrayOf(0.0, 0.0, -1.0))
-        shots += Shot(pose, atan2(forward[0], -forward[2]))
-        count = shots.size
-        coverage = IntArray(SECTORS) { sector ->
-            val center = (sector + 0.5) * 2 * PI / SECTORS - PI
-            val seen = shots.filter { turn(it.yaw, center) < Math.toRadians(20.0) }
-            when {
-                seen.isEmpty() -> 0
-                seen.any { a -> seen.any { b -> distance(a.pose.t, b.pose.t) >= PARALLAX_METERS } } -> 2
-                else -> 1
-            }
+        seen.add(pose)
+        last = pose
+        count++
+        coverage = seen.state()
+    }
+
+    private fun advice(pose: RigidPose): String {
+        val next = coverage.next ?: return "Completo. Pulsa Terminar"
+        val looking = Coverage.lapOf(Coverage.direction(pose).second)
+        return when {
+            looking != next && next == Coverage.Lap.FRONT -> "Vuelta 1 de 3: mira al frente"
+            looking != next && next == Coverage.Lap.DOWN -> "Vuelta 2 de 3: inclina el móvil hacia abajo"
+            looking != next -> "Vuelta 3 de 3: inclina el móvil hacia arriba"
+            seen.grade(pose) == 1 -> "Da un pasito de lado mirando lo mismo"
+            else -> "Bien. Sigue girando despacio"
         }
     }
-
-    private fun advice(): String {
-        val yaw = shots.last().yaw
-        val near = shots.filter { turn(it.yaw, yaw) < Math.toRadians(20.0) }
-        val parallax = near.any { a -> near.any { b -> distance(a.pose.t, b.pose.t) >= PARALLAX_METERS } }
-        return if (!parallax) "Da un pasito de lado mirando lo mismo" else "Bien. Sigue girando despacio"
-    }
-
-    private fun turn(a: Double, b: Double): Double { val d = Math.abs(a - b) % (2 * PI); return if (d > PI) 2 * PI - d else d }
 
     private fun exposureSeconds(frame: Frame): Double = try {
         frame.imageMetadata.getLong(ImageMetadata.SENSOR_EXPOSURE_TIME) / 1e9
@@ -113,13 +108,11 @@ class RoomCapture(private val room: Room) {
     }
 
     companion object {
-        const val SECTORS = 24
         const val MIN_PHOTOS = 20
-        const val MAX_PHOTOS = 120
+        const val MAX_PHOTOS = 160
         private const val NEW_VIEW_METERS = 0.12
         private const val NEW_VIEW_DEGREES = 11.0
         private const val LOST_OVERLAP_DEGREES = 28.0
-        private const val PARALLAX_METERS = 0.18
         private const val MAX_BLUR_PX = 4.0
         private const val FAST_TURN = 0.7
     }

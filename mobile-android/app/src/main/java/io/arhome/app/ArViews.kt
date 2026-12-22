@@ -10,6 +10,7 @@ import android.opengl.GLSurfaceView
 import android.view.View
 import com.google.ar.core.Frame
 import com.google.ar.core.Session
+import io.arhome.finder.Coverage
 import io.arhome.finder.Pointer
 import io.arhome.localizer.rendering.CameraBackgroundRenderer
 import javax.microedition.khronos.egl.EGLConfig
@@ -53,7 +54,8 @@ class ArCameraView(context: Context, private val session: Session, private val o
 
 class OverlayView(context: Context) : View(context) {
     var crosshair = false
-    var coverage: IntArray? = null
+    var coverage: Coverage.State? = null
+    var heading: Pair<Double, Double>? = null
     var pointer: Pointer? = null
     var label = ""
     private val d = resources.displayMetrics.density
@@ -62,6 +64,8 @@ class OverlayView(context: Context) : View(context) {
         color = Color.WHITE; textSize = 20 * d; textAlign = Paint.Align.CENTER; isFakeBoldText = true
         setShadowLayer(6 * d, 0f, 0f, Color.BLACK)
     }
+
+    private val small = Paint(text).apply { textSize = 13 * d }
 
     override fun onDraw(canvas: Canvas) {
         val cx = width / 2f; val cy = height / 2f
@@ -73,12 +77,29 @@ class OverlayView(context: Context) : View(context) {
                 canvas.drawLine(cx, cy - 34 * d, cx, cy - 12 * d, paint); canvas.drawLine(cx, cy + 12 * d, cx, cy + 34 * d, paint)
             }
         }
-        coverage?.let { sectors ->
-            paint.style = Paint.Style.STROKE; paint.strokeWidth = 9 * d; paint.strokeCap = Paint.Cap.BUTT
-            val r = min(width, height) * .17f; val y = height * .62f; val sweep = 360f / sectors.size
-            sectors.forEachIndexed { i, state ->
-                paint.color = when (state) { 2 -> GREEN; 1 -> AMBER; else -> 0x66FFFFFF }
-                canvas.drawArc(cx - r, y - r, cx + r, y + r, 90 + i * sweep + 1.5f, sweep - 3f, false, paint)
+        coverage?.let { state ->
+            // Seen from above: ceiling inside, straight ahead in the middle, floor outside.
+            val y = height * .60f; val base = min(width, height) * .11f; val gap = 25 * d
+            val rings = listOf(Coverage.Lap.UP to "techo", Coverage.Lap.FRONT to "frente", Coverage.Lap.DOWN to "suelo")
+            val looking = heading?.let { Coverage.lapOf(it.second) }
+            val sweep = 360f / Coverage.SECTORS
+            rings.forEachIndexed { n, (lap, name) ->
+                val r = base + n * gap
+                paint.style = Paint.Style.STROKE; paint.strokeCap = Paint.Cap.BUTT
+                paint.strokeWidth = (if (lap == looking) 13 else 7) * d
+                state.laps.getValue(lap).forEachIndexed { i, value ->
+                    paint.color = when (value) { 2 -> GREEN; 1 -> AMBER; else -> 0x66FFFFFF }
+                    canvas.drawArc(cx - r, y - r, cx + r, y + r, 90 + i * sweep + 1.5f, sweep - 3f, false, paint)
+                }
+                small.isFakeBoldText = lap == looking
+                canvas.drawText(name, cx, y - r + 4 * d, small)
+            }
+            heading?.let { (yaw, pitch) ->
+                val n = rings.indexOfFirst { it.first == Coverage.lapOf(pitch) }
+                val r = base + n * gap; val a = yaw - Math.PI / 2
+                paint.style = Paint.Style.FILL
+                paint.color = Color.BLACK; canvas.drawCircle(cx + (cos(a) * r).toFloat(), y + (sin(a) * r).toFloat(), 10 * d, paint)
+                paint.color = Color.WHITE; canvas.drawCircle(cx + (cos(a) * r).toFloat(), y + (sin(a) * r).toFloat(), 7 * d, paint)
             }
         }
         pointer?.let { p ->

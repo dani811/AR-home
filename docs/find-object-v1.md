@@ -20,8 +20,8 @@ Las tres cifras salen de un prototipo en Python. El módulo `finder-core` se ha 
 
 ## Cómo funciona
 
-1. **Captura** (`RoomCapture`): solo guarda fotos nuevas y quietas. Estima el arrastre con el giro, la velocidad y la exposición. El anillo marca en verde lo visto desde dos posiciones; girar sin desplazarse no da distancia.
-2. **Mapa** (`RoomMapBuilder`): cada foto conserva sus propios puntos 3D. No hay un tope común que se agote en las primeras fotos.
+1. **Captura** (`RoomCapture`): solo guarda fotos nuevas y quietas. Estima el arrastre con el giro, la velocidad y la exposición. Guía tres vueltas (frente, suelo y techo), un anillo por vuelta. Verde es visto desde dos posiciones: girar sin desplazarse no da distancia. En el techo basta una vista, porque ahí no se guarda nada y solo sirve para el recorrido virtual.
+2. **Mapa** (`RoomMapBuilder`): cada foto conserva sus propios puntos 3D. No hay un tope común que se agote en las primeras fotos. Las fotos que miran a lo mismo se comparan aunque estén lejos en el orden, para unir el final de la vuelta con el principio.
 3. **Ubicación** (`RoomLocator`): elige las 8 fotos más parecidas y calcula la posición con PnP.
 4. **Acuerdo** (`AlignmentTracker`): exige 3 vistas distintas que coincidan y las resuelve juntas. Repetir la misma vista no cuenta. Sin acuerdo no se muestra ninguna flecha.
 5. **Guardar**: impacto de ARCore en la cruz (profundidad, plano o punto) y, si no hay, distancia a la superficie mapeada.
