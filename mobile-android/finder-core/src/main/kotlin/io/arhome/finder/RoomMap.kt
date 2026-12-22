@@ -36,6 +36,23 @@ class RoomMap(val frames: List<MapFrame>) {
         return near.sorted()[near.size / 2]
     }
 
+    /**
+     * Where a place of an [older] map of the same photos is in this one. The photos that see the place carry it, the
+     * closest ones more, because each zone of the room may have moved differently.
+     */
+    fun carry(older: RoomMap, place: DoubleArray): DoubleArray {
+        val now = frames.associateBy { it.id }
+        val votes = older.frames.mapNotNull { f ->
+            val c = f.mapFromCamera.inverse().apply(place)
+            val e = project(f.k, c)
+            val there = now[f.id] ?: return@mapNotNull null
+            if (e == null || e[0] !in 0.0..640.0 || e[1] !in 0.0..480.0) null else there.mapFromCamera.apply(c) to 1 / dot(c, c)
+        }
+        if (votes.isEmpty()) return place
+        val total = votes.sumOf { it.second }
+        return DoubleArray(3) { a -> votes.sumOf { it.first[a] * it.second } / total }
+    }
+
     fun save(file: File) {
         val pending = File(file.path + ".tmp")
         DataOutputStream(pending.outputStream().buffered()).use { out ->
@@ -92,11 +109,16 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
     var pieces: List<Piece> = emptyList()
         private set
 
+    /** How well distant views agreed before and after moving all photos together, in pixels. Null if it was not done. */
+    class Adjustment(val applied: Boolean, val links: Int, val before: Double, val after: Double, val maxMoveMeters: Double)
+    var adjustment: Adjustment? = null
+        private set
+
     private val matches = HashMap<Long, IntArray>()
 
-    fun build(photos: List<Photo>, progress: (Int, Int) -> Unit = { _, _ -> }): RoomMap {
-        matches.clear()
-        val placed = place(photos, progress)
+    fun build(photos: List<Photo>, adjust: Boolean = true, progress: (Int, Int) -> Unit = { _, _ -> }): RoomMap {
+        matches.clear(); adjustment = null
+        val placed = place(photos, progress).let { if (adjust) adjust(it) else it }
         val map = triangulateAll(placed) { done, all -> progress(photos.size + done * photos.size / all.coerceAtLeast(1), photos.size * 2) }
         matches.clear()
         return map
@@ -117,6 +139,19 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
             }
             progress(i / 2, photos.size * 2)
         }
+        // Two stretches that see the same place and agree on where it is never lost their coordinates: the gap
+        // between them was only a plain wall. Consecutive photos cannot tell; views from above, below or later can.
+        val poses = photos.map { it.mapFromCamera }
+        val votes = HashMap<Pair<Int, Int>, IntArray>()
+        for (i in photos.indices) for (j in partners(poses, i)) if (root(i) != root(j) && photos[i].piece == photos[j].piece) {
+            val pairs = match(photos, i, j) { order.getValue(it.id) }
+            if (pairs.size / 2 < LiveLinker.MIN_OVERLAP) continue
+            val good = LiveLinker.sameScene(photos[i], photos[j], pairs)
+            if (good.size < LiveLinker.MIN_OVERLAP || good.size * 4 < pairs.size) continue
+            val vote = votes.getOrPut(minOf(root(i), root(j)) to maxOf(root(i), root(j))) { IntArray(2) }
+            if (consistent(photos[i], photos[j], pairs)) vote[0]++ else vote[1]++
+        }
+        for ((pair, vote) in votes) if (vote[0] >= MIN_VOTES && vote[0] >= vote[1] * 3) group[root(pair.second)] = root(pair.first)
         val groups = photos.indices.groupBy(::root).values.map { g -> g.map { photos[it] } }.sortedByDescending { it.size }
         if (groups.size == 1) { pieces = listOf(Piece(photos.map { it.id }, true, 0.0, 0.0)); return photos }
 
@@ -134,8 +169,8 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
                 val (move, kept) = locatePiece(groups[n], RoomLocator(engine, known)) ?: continue
                 waiting.remove(n); advanced = true
                 val center = groups[n][groups[n].size / 2].mapFromCamera
-                report += Piece(kept.map { it.id }, true, distance(move.apply(center.t), center.t), move.angleDegreesTo(RigidPose.IDENTITY))
-                val moved = kept.map { Photo(it.id, move.compose(it.mapFromCamera), it.k, it.features, it.piece) }
+                report += Piece(kept.map { it.first.id }, true, distance(move.apply(center.t), center.t), move.angleDegreesTo(RigidPose.IDENTITY))
+                val moved = kept.map { (it, own) -> Photo(it.id, own ?: move.compose(it.mapFromCamera), it.k, it.features, it.piece) }
                 result += moved
                 // Later pieces can hang from this one.
                 done += triangulateAll(moved) { _, _ -> }
@@ -147,7 +182,31 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
         return result.sortedBy { order.getValue(it.id) }
     }
 
-    private fun locatePiece(piece: List<Photo>, locator: RoomLocator): Pair<RigidPose, List<Photo>>? {
+    private fun adjust(photos: List<Photo>): List<Photo> {
+        val poses = photos.map { it.mapFromCamera }
+        val links = photos.indices.flatMap { i -> partners(poses, i).mapNotNull { j ->
+            val a = photos[i]; val b = photos[j]
+            val pairs = match(photos, i, j) { order.getValue(it.id) }
+            val good = LiveLinker.sameScene(a, b, pairs)
+            if (good.size < LiveLinker.MIN_OVERLAP || good.size * 4 < pairs.size) return@mapNotNull null
+            val some = if (good.size <= LINK_POINTS) good else List(LINK_POINTS) { good[it * good.size / LINK_POINTS] }
+            val rays = DoubleArray(some.size * 4)
+            some.forEachIndexed { n, m ->
+                val u = ray(a.k, a.features.x(pairs[m * 2]), a.features.y(pairs[m * 2]))
+                val v = ray(b.k, b.features.x(pairs[m * 2 + 1]), b.features.y(pairs[m * 2 + 1]))
+                rays[n * 4] = u[0]; rays[n * 4 + 1] = u[1]; rays[n * 4 + 2] = v[0]; rays[n * 4 + 3] = v[1]
+            }
+            GlobalAdjustment.Link(i, j, rays)
+        } }
+        val piece = pieces.withIndex().flatMap { (n, p) -> p.ids.map { it to n } }.toMap()
+        val step = BooleanArray(photos.size) { it > 0 && piece[photos[it].id] == piece[photos[it - 1].id] }
+        val result = GlobalAdjustment.solve(poses, links, photos.first().k.fx, step)
+        adjustment = Adjustment(result.applied, links.size, result.before, result.after, poses.indices.maxOf { distance(poses[it].t, result.poses[it].t) })
+        return if (!result.applied) photos else photos.mapIndexed { i, p -> Photo(p.id, result.poses[i], p.k, p.features, p.piece) }
+    }
+
+    /** Movement of the whole piece and its photos, with their own pose where ARCore was wrong inside the piece too. */
+    private fun locatePiece(piece: List<Photo>, locator: RoomLocator): Pair<RigidPose, List<Pair<Photo, RigidPose?>>>? {
         val step = maxOf(1.0, piece.size / PROBES.toDouble())
         val probes = generateSequence(0.0) { it + step }.map { it.toInt() }.takeWhile { it < piece.size }
             .plus(0 until minOf(LiveLinker.BRIDGES_NEEDED, piece.size)) // the user tied these to the rest
@@ -162,8 +221,8 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
         val wrong = readings.filter { (p, r) ->
             r.reading.inliers >= 40 && (distance(move.apply(p.mapFromCamera.t), r.reading.mapFromCamera.t) > 0.35 ||
                 move.compose(p.mapFromCamera).angleDegreesTo(r.reading.mapFromCamera) > 12)
-        }.map { it.first.id }.toSet()
-        return move to piece.filter { it.id !in wrong }
+        }.associate { it.first.id to it.second.reading }
+        return move to piece.filter { p -> wrong[p.id].let { it == null || it.inliers >= STRONG } }.map { it to wrong[it.id]?.mapFromCamera }
     }
 
     private fun triangulateAll(photos: List<Photo>, progress: (Int, Int) -> Unit): RoomMap {
@@ -191,11 +250,13 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
 
     companion object {
         /** Increase when a stored capture would produce a better map if processed again. */
-        const val VERSION = 3
+        const val VERSION = 4
         const val LINK_WINDOW = 3
         const val PROBES = 10
+        private const val MIN_VOTES = 2
         const val STRONG = 100
         const val WINDOW = 10
+        private const val LINK_POINTS = 40
         const val MAX_REVISITS = 10
         const val MAX_REVISIT_ROTATION = 45.0
         const val MIN_BASELINE = 0.10

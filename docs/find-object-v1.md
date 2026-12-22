@@ -20,10 +20,22 @@ Las tres cifras salen de un prototipo en Python. El módulo `finder-core` se ha 
 
 ## Cómo funciona
 
-1. **Captura** (`RoomCapture`): solo guarda fotos nuevas y quietas. Estima el arrastre con el giro, la velocidad y la exposición. Guía dos vueltas (frente y suelo), un anillo por vuelta. Verde es visto desde dos posiciones: girar sin desplazarse no da distancia. El techo no se pide: es liso y hace que ARCore se pierda.
-   Cada foto se comprueba al momento (`LiveLinker`). El final del último tramo bueno queda dibujado en su sitio como guía. Si dos fotos seguidas no encajan se descartan, y si ARCore se pierde se enseña esa imagen para volver a ella. Un tramo nuevo pide tres vistas en común antes de darse por unido.
-2. **Mapa** (`RoomMapBuilder`): cada foto conserva sus propios puntos 3D. No hay un tope común que se agote en las primeras fotos. Las fotos que miran a lo mismo se comparan aunque estén lejos en el orden, para unir el final de la vuelta con el principio.
+1. **Captura** (`RoomCapture`): solo guarda fotos nuevas y quietas. Estima el arrastre con el giro, la velocidad y la exposición. Guía una cuadrícula de dos filas (frente y suelo) y 12 columnas. Un recuadro está bien cuando se ha visto desde dos posiciones y, abajo, cuando además está unido con la fila de arriba. El techo no se pide: es liso y hace que ARCore se pierda.
+   Cada foto se comprueba al momento (`LiveLinker`) con las anteriores, con la otra fila y con el principio de la vuelta. Si dos fotos seguidas no encajan se descartan. Un tramo nuevo pide tres vistas en común antes de darse por unido.
+   El giroscopio (`Motion`, `HeadingGuard`) dice hacia dónde volver cuando la cámara no ve nada y descubre los saltos de coordenadas de ARCore. No se usa para la posición: el acelerómetro deriva metros en pocos segundos.
+2. **Mapa** (`RoomMapBuilder`): cada foto conserva sus propios puntos 3D. Las fotos que miran a lo mismo se comparan aunque estén lejos en el orden.
    Si ARCore se pierde, puede volver con otras coordenadas. El mapa se parte donde las imágenes contradicen las posiciones y cada trozo se recoloca reconociéndolo en el resto; el que no se reconoce se descarta. En una cocina real la vuelta del suelo estaba 78 cm y 12° desplazada, y el objeto guardado aparecía a medio metro.
+   Después `GlobalAdjustment` mueve todas las fotos a la vez hasta que cuadran sus uniones. Una de cada cinco uniones se reserva: si en ellas no mejora, el mapa se deja como estaba. Los objetos guardados se mueven con las fotos que los ven (`RoomMap.carry`).
+
+   Medido ocultando cada foto y sus vecinas y ubicándola con el resto (distancia a su sitio en el mapa):
+
+   | Captura | Mediana, sin y con ajuste | Percentil 90, sin y con ajuste |
+   |---|---|---|
+   | Dormitorio, 38 fotos | 1,9 → 1,2 cm | 9,8 → 3,4 cm |
+   | Habitación de agosto, 23 útiles de 38 | 1,9 → 1,6 cm | 7,1 → 4,7 cm |
+   | Cocina, 91 útiles de 100 | 1,1 → 0,8 cm | 6,3 → 5,7 cm |
+
+   Mide la coherencia interna del mapa, no el error frente a una cinta métrica.
 3. **Ubicación** (`RoomLocator`): elige las 8 fotos más parecidas y calcula la posición con PnP.
 4. **Acuerdo** (`AlignmentTracker`): exige 3 vistas distintas que coincidan y las resuelve juntas. Repetir la misma vista no cuenta. Sin acuerdo no se muestra ninguna flecha.
 5. **Guardar**: varias medidas en la cruz. Se prefiere profundidad, luego puntos, luego la superficie mapeada, y los planos solo si no hay otra cosa: miden lo que hay detrás.
@@ -41,6 +53,8 @@ Desactivado por defecto. La casilla del inicio registra cada sesión de cámara 
 - `report.json`: móvil, versiones, puntos por foto, objetos, resultados y cierres inesperados.
 - `<fecha>-<modo>/events.jsonl`: fotos aceptadas y descartadas, lecturas, acuerdo, medidas al guardar, flecha, respuestas y errores.
 - `<fecha>-<modo>/NNN.jpg`: imágenes que vio el reconocedor, para repetir la lectura en un ordenador.
+
+Con la casilla **Grabar también vídeo y sensores** (desactivada por defecto) se añade `recording-N.mp4`, la grabación de ARCore del último mapeo. Contiene vídeo de la casa.
 
 Guarda las 8 últimas sesiones de cada habitación y hasta 80 imágenes por sesión. Nada se envía solo. El ZIP contiene imágenes de la casa y no debe subirse a este repositorio.
 

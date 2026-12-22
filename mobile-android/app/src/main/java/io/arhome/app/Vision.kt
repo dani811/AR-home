@@ -66,7 +66,7 @@ object Vision {
                 }
                 val builder = RoomMapBuilder(engine)
                 val map = builder.build(photos) { done, all -> progress[room.id] = "Uniendo fotos ${done * 100 / all} %" }
-                room.saveMap(map, photos.size, builder.pieces)
+                room.saveMap(map, photos.size, builder.pieces, builder.adjustment)
             } catch (e: Throwable) {
                 errors[room.id] = e.message ?: e.javaClass.simpleName
             } finally {

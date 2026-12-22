@@ -76,7 +76,8 @@ class RoomActivity : Activity() {
         super.onResume()
         val on = DiagnosticSession.enabled(this)
         exportButton.text = if (on) "Exportar mapa y diagnóstico" else "Exportar el mapa"
-        exportNote.text = "El ZIP lleva fotos de tu casa" + if (on) ", los nombres de tus objetos y lo registrado al buscar." else "."
+        exportNote.text = "El ZIP lleva fotos de tu casa" + if (on) ", los nombres de tus objetos y lo registrado al buscar." +
+            room.videoBytes.let { if (it > 0) " También el vídeo del último mapeo: ${it / 1_000_000} MB." else "" } else "."
         shown = null; handler.post(poll)
     }
     override fun onPause() { handler.removeCallbacks(poll); super.onPause() }

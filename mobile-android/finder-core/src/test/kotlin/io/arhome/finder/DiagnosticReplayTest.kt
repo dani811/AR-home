@@ -37,23 +37,44 @@ class DiagnosticReplayTest {
                 RoomMapBuilder.Photo(f.getString("id"), RigidPose.of(floats("poseTranslationMeters"), floats("poseRotationQuaternion")),
                     Intrinsics(c[0], c[1], c[2], c[3]), engine.extract(gray(File(path, f.getString("image"))), 640, 480))
             }
+            if (System.getenv("ARHOME_MAP_ONLY") != "yes") run {
             val live = LiveLinker(engine)
-            var spent = 0L
+            var spent = 0L; val grid = Coverage(); var tieMs = 0L; var asked = 0
             for (p in photos) {
                 val t = System.nanoTime(); val link = live.add(p); spent += System.nanoTime() - t
+                if (link != LiveLinker.Link.ALONE) {
+                    val straight = LiveLinker.turn(live.yawOffset).compose(p.mapFromCamera); grid.add(p.id, straight)
+                    val tied = System.nanoTime(); val column = Coverage.column(Coverage.direction(straight).first)
+                    live.ties(p, grid.state().tied[column]).forEach { grid.tie(p.id, it) }
+                    tieMs += (System.nanoTime() - tied) / 1_000_000; asked++
+                }
                 if (link != LiveLinker.Link.SAME || !live.joined) println("live ${p.id} $link piece ${live.piece} ties ${live.bridges} yaw %.0f".format(Math.toDegrees(live.yawOffset)))
             }
-            println("live ${spent / 1_000_000 / photos.size} ms per photo")
+            println("live ${spent / 1_000_000 / photos.size} ms per photo, ties ${tieMs / asked.coerceAtLeast(1)} ms")
+            grid.state().let { g -> for (lap in Coverage.REQUIRED) println("live grid $lap " + g.boxes.getValue(lap).joinToString("") { it.name.take(1) } + " tied " + g.tied.joinToString("") { if (it) "|" else "." }) }
+            }
             if (System.getenv("ARHOME_LIVE_ONLY") == "yes") return
             val builder = RoomMapBuilder(engine)
             val started = System.nanoTime()
-            val map = builder.build(photos)
+            val map = builder.build(photos, adjust = System.getenv("ARHOME_ADJUST") != "no")
             println("map ${(System.nanoTime() - started) / 1_000_000} ms, kept ${map.frames.size}/${photos.size}, connected ${map.connectedFrames}")
+            println("map points ${map.frames.sumOf { it.pointCount }} adjust ${builder.adjustment?.let { "${it.applied} links ${it.links} %.2f -> %.2f px, max %.2f m".format(it.before, it.after, it.maxMoveMeters) }}")
             builder.pieces.forEach { println("piece ${it.ids.first()}..${it.ids.last()} (${it.ids.size}) placed=${it.placed} moved %.2f m %.0f deg".format(it.movedMeters, it.turnedDegrees)) }
+            // Hide each photo and its neighbours and ask the rest of the map where it was taken.
+            if (System.getenv("ARHOME_LEAVE_OUT") == "yes") {
+                val errors = map.frames.indices.map { n ->
+                    val f = map.frames[n]
+                    RoomLocator(engine, RoomMap(map.frames.filterIndexed { m, _ -> kotlin.math.abs(m - n) > 1 })).locate(f.features, f.k)
+                        ?.takeIf { it.inliers >= 40 }?.let { distance(it.mapFromCamera.t, f.mapFromCamera.t) }
+                }
+                val known = errors.filterNotNull().sorted()
+                println("map leave-out located ${known.size}/${errors.size} median %.3f p90 %.3f under 10 cm ${known.count { it < .10 }} under 20 cm ${known.count { it < .20 }}".format(known[known.size / 2], known[known.size * 9 / 10]))
+            }
+            if (System.getenv("ARHOME_MAP_ONLY") == "yes") return
             val locator = RoomLocator(engine, map)
             val out = JSONArray()
             var item: DoubleArray? = null
-            for (session in File(path, "diagnostics").listFiles()!!.filter { it.isDirectory && !it.name.endsWith("-map") }.sortedBy { it.name }) {
+            for (session in File(path, "diagnostics").listFiles().orEmpty().filter { it.isDirectory && !it.name.endsWith("-map") }.sortedBy { it.name }) {
                 val tracker = AlignmentTracker()
                 println("== ${session.name}")
                 for (line in File(session, "events.jsonl").readLines()) {

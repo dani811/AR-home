@@ -30,9 +30,9 @@ class TutorialActivity : Activity() {
         Step("Ponte en el centro", "Con luz y las puertas de los armarios cerradas. Ve girando mientras das pasitos en un círculo pequeño, con el móvil en vertical."),
         Step("Un pasito de lado", "Si solo giras, el móvil ve el cajón pero no sabe a qué distancia está. Al mirarlo desde dos sitios, sí."),
         Step("Para un instante", "Muévete, para, muévete, para. La foto se hace sola cuando el móvil está quieto; si vas rápido sale movida."),
-        Step("Dos vueltas", "Primero mirando al frente y luego hacia abajo, donde están los cajones. Evita el techo y las paredes lisas: ahí el móvil se pierde."),
-        Step("Sigue desde el marco", "Los bordes de tu última foto se quedan pegados en su sitio. Avanza sin que salgan de la pantalla. Si el móvil se pierde, te enseña esa foto: hazla coincidir y sigue."),
-        Step("Rellena los anillos", "Hay uno por vuelta. Verde está bien, ámbar pide un pasito de lado y gris falta por ver. El punto blanco es hacia donde miras."),
+        Step("Dos filas", "Primero mirando al frente y luego hacia abajo, donde están los cajones. Evita el techo y las paredes lisas: ahí el móvil se pierde."),
+        Step("Sigue desde el marco", "Los bordes de tu última foto se quedan pegados en su sitio. Avanza sin que salgan de la pantalla. Si el móvil se pierde, te dice hacia dónde girar para volver."),
+        Step("Une los recuadros", "Arriba, lo de enfrente; abajo, el suelo. Verde está bien y ámbar pide un pasito de lado. En los de abajo, sube un poco el móvil para unirlos con los de arriba."),
     )
     private var index = 0
     private lateinit var drawing: TutorialView
@@ -49,7 +49,7 @@ class TutorialActivity : Activity() {
         val root = column(20).apply { setBackgroundColor(PAPER) }
         counter = label("", 15f, MUTED); root.put(counter)
         val stage = FrameLayout(this).apply { background = box(0xFF101820.toInt(), 18); clipToOutline = true }
-        drawing = TutorialView(this); rings = OverlayView(this)
+        drawing = TutorialView(this); rings = OverlayView(this).apply { gridCenter = .5f }
         stage.addView(drawing); stage.addView(rings)
         root.addView(stage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(12) })
         title = label("", 24f, bold = true); root.put(title, 18)
@@ -84,18 +84,20 @@ class TutorialActivity : Activity() {
         drawing.invalidate()
     }
 
-    /** The same rings as the camera screen, filled by a pretend walk. */
+    /** The same grid as the camera screen, filled by a pretend walk. */
     private fun animateRings(t: Float) {
-        val walk = (t / 12f % 1.15f).coerceAtMost(1f) * 2
-        val lap = walk.toInt().coerceAtMost(1); val part = if (walk >= 2f) 1f else walk - lap
-        val order = Coverage.Lap.entries
-        rings.coverage = Coverage.State(order.associateWith { l ->
-            IntArray(Coverage.SECTORS) { s ->
-                val at = (s + .5f) / Coverage.SECTORS
-                when { l.ordinal < lap || (l.ordinal == lap && at < part - .07f) -> 2; l.ordinal == lap && at < part -> 1; else -> 0 }
+        val walk = (t / 14f % 1.15f).coerceAtMost(1f) * 2
+        val row = walk.toInt().coerceAtMost(1); val at = (if (walk >= 2f) 1f else walk - row) * Coverage.COLUMNS
+        val tied = BooleanArray(Coverage.COLUMNS) { row == 1 && it < at - 1.2f }
+        rings.coverage = Coverage.State(Coverage.REQUIRED.associateWith { lap ->
+            List(Coverage.COLUMNS) { c ->
+                val age = if (lap.ordinal < row) 99f else if (lap.ordinal > row) -1f else at - c
+                when { age < 0 -> Coverage.Box.EMPTY; age < .6f -> Coverage.Box.FLAT; !tied[c] -> Coverage.Box.LOOSE; else -> Coverage.Box.DONE }
             }
-        })
-        rings.heading = (part * 2 * PI - PI) to order[lap].pitch
+        }, tied)
+        // Raises the phone a little at each box of the lower row, which is what ties it to the one above.
+        val lift = if (row == 1) 22 * (.5 - .5 * cos(at * 2 * PI)) else 0.0
+        rings.heading = Coverage.turn(0.0, at * 2 * PI / Coverage.COLUMNS) to Coverage.REQUIRED[row].pitch + lift
         rings.invalidate()
     }
 

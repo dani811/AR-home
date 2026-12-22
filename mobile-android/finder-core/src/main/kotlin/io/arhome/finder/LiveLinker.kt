@@ -74,6 +74,28 @@ class LiveLinker(private val engine: XFeatEngine) {
         return Link.BRIDGE
     }
 
+    /**
+     * Older photos, not the ones just before, that show the same place as this one just added: the row above or below
+     * and the beginning of the lap. They hold the room together where the row breaks. [skip]: rows already tied here.
+     */
+    fun ties(photo: RoomMapBuilder.Photo, skipRows: Boolean): List<String> {
+        val at = known.indexOfFirst { it.photo === photo }
+        if (at < 1) return emptyList()
+        fun straight(k: Known) = turn(offsets[k.piece] ?: 0.0).compose(k.photo.mapFromCamera)
+        val here = straight(known[at]); val lap = Coverage.lapOf(Coverage.direction(here).second)
+        val out = ArrayList<String>()
+        // Consecutive photos were already compared when added.
+        known.getOrNull(at - 1)?.takeIf { it.piece == known[at].piece && known[at].strength >= RoomMapBuilder.MIN_MATCHES }?.let { out += it.photo.id }
+        val views = known.take(at - 1).map { it to straight(it) }.map { (k, p) -> Triple(k, p, p.angleDegreesTo(here)) }.filter { it.third < TIE_DEGREES }
+        val row = if (skipRows) null else views.filter { Coverage.lapOf(Coverage.direction(it.second).second) != lap }.minByOrNull { it.third }
+        val start = views.filter { at - known.indexOf(it.first) > LAP_PHOTOS && it !== row }.minByOrNull { it.third }
+        for ((k, _, _) in listOfNotNull(row, start)) {
+            val pairs = engine.match(photo.features, k.photo.features)
+            if (sameScene(photo, k.photo, pairs).size >= MIN_OVERLAP) out += k.photo.id
+        }
+        return out
+    }
+
     /** The user goes on without joining: the next photo starts a piece whatever it shows. */
     fun startLoose() { startPiece(); bridges = BRIDGES_NEEDED; offsets[piece] = yawOffset; loose = true }
     private var loose = false
@@ -88,28 +110,12 @@ class LiveLinker(private val engine: XFeatEngine) {
 
     private fun find(photo: RoomMapBuilder.Photo, candidates: List<Known>): Overlap? = candidates.mapNotNull { k ->
         val pairs = engine.match(photo.features, k.photo.features)
-        val good = inliers(photo, k.photo, pairs)
+        val good = sameScene(photo, k.photo, pairs)
         if (good.size < MIN_OVERLAP || good.size * 2 < pairs.size / 2) return@mapNotNull null
         val dx = good.map { photo.features.x(pairs[it * 2]) - k.photo.features.x(pairs[it * 2 + 1]) }.sorted()[good.size / 2]
         val dy = good.map { photo.features.y(pairs[it * 2]) - k.photo.features.y(pairs[it * 2 + 1]) }.sorted()[good.size / 2]
         Overlap(k, good.size, dx, dy, wrap((offsets[k.piece] ?: 0.0) + yaw(photo, k.photo, good, pairs)))
     }.maxByOrNull { it.inliers }
-
-    private fun inliers(a: RoomMapBuilder.Photo, b: RoomMapBuilder.Photo, pairs: IntArray): List<Int> {
-        val n = pairs.size / 2
-        if (n < MIN_OVERLAP) return emptyList()
-        // Normalized coordinates, because both images have their own calibration.
-        fun points(p: RoomMapBuilder.Photo, side: Int) = MatOfPoint2f().apply {
-            fromList(List(n) { Point((p.features.x(pairs[it * 2 + side]) - p.k.cx) / p.k.fx, (p.features.y(pairs[it * 2 + side]) - p.k.cy) / p.k.fy) })
-        }
-        val pa = points(a, 0); val pb = points(b, 1); val mask = Mat(); val eye = Mat.eye(3, 3, CvType.CV_64F)
-        try {
-            val e = Calib3d.findEssentialMat(pa, pb, eye, Calib3d.RANSAC, 0.999, 2.0 / a.k.fx, 500, mask)
-            e.release()
-            if (mask.empty() || Core.countNonZero(mask) < MIN_OVERLAP) return emptyList()
-            return (0 until n).filter { mask.get(it, 0)[0] != 0.0 }
-        } finally { listOf(pa, pb, mask, eye).forEach { it.release() } }
-    }
 
     /** ARCore always knows which way is down, so two coordinate systems only differ in heading. */
     private fun yaw(a: RoomMapBuilder.Photo, b: RoomMapBuilder.Photo, good: List<Int>, pairs: IntArray): Double {
@@ -123,6 +129,25 @@ class LiveLinker(private val engine: XFeatEngine) {
         const val BRIDGES_NEEDED = 3
         const val MIN_OVERLAP = 35
         private const val LANDMARK_MATCHES = 200
+        private const val TIE_DEGREES = 48.0
+        private const val LAP_PHOTOS = 12
+
+        /** Matches that fit one same rigid scene seen from two places, whatever the poses say. */
+        internal fun sameScene(a: RoomMapBuilder.Photo, b: RoomMapBuilder.Photo, pairs: IntArray): List<Int> {
+            val n = pairs.size / 2
+            if (n < MIN_OVERLAP) return emptyList()
+            // Normalized coordinates, because both images have their own calibration.
+            fun points(p: RoomMapBuilder.Photo, side: Int) = MatOfPoint2f().apply {
+                fromList(List(n) { Point((p.features.x(pairs[it * 2 + side]) - p.k.cx) / p.k.fx, (p.features.y(pairs[it * 2 + side]) - p.k.cy) / p.k.fy) })
+            }
+            val pa = points(a, 0); val pb = points(b, 1); val mask = Mat(); val eye = Mat.eye(3, 3, CvType.CV_64F)
+            try {
+                val e = Calib3d.findEssentialMat(pa, pb, eye, Calib3d.RANSAC, 0.999, 2.0 / a.k.fx, 500, mask)
+                e.release()
+                if (mask.empty() || Core.countNonZero(mask) < MIN_OVERLAP) return emptyList()
+                return (0 until n).filter { mask.get(it, 0)[0] != 0.0 }
+            } finally { listOf(pa, pb, mask, eye).forEach { it.release() } }
+        }
 
         fun wrap(a: Double): Double { var x = a; while (x > PI) x -= 2 * PI; while (x < -PI) x += 2 * PI; return x }
 

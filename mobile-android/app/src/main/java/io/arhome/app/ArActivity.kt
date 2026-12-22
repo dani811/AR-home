@@ -27,6 +27,7 @@ import com.google.ar.core.DepthPoint
 import com.google.ar.core.Frame
 import com.google.ar.core.Plane
 import com.google.ar.core.Point
+import com.google.ar.core.RecordingConfig
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
@@ -61,6 +62,9 @@ class ArActivity : Activity() {
     private var camera: ArCameraView? = null
     private var installRequested = false
     private var capture: RoomCapture? = null
+    private var motion: Motion? = null
+    private var recording: java.io.File? = null
+    private var lastSizeNs = 0L
 
     private val tracker = AlignmentTracker()
     @Volatile private var map: RoomMap? = null
@@ -151,6 +155,8 @@ class ArActivity : Activity() {
         try {
             val current = session ?: open() ?: return
             failure = null
+            motion?.start()
+            record(current)
             current.resume()
             camera?.onResume()
         } catch (e: Exception) {
@@ -180,13 +186,28 @@ class ArActivity : Activity() {
         diagnostic?.log("camera", "image" to created.cameraConfig.imageSize, "texture" to created.cameraConfig.textureSize,
             "fps" to created.cameraConfig.fpsRange, "depthMode" to created.config.depthMode,
             "depthSupported" to created.isDepthModeSupported(Config.DepthMode.AUTOMATIC))
-        if (mode == MAP) capture = RoomCapture(applicationContext, room, diagnostic)
+        if (mode == MAP) {
+            motion = Motion(this).also { diagnostic?.log("motion", "available" to it.available) }
+            capture = RoomCapture(applicationContext, room, diagnostic, motion)
+        }
         camera = ArCameraView(this, created, ::onFrame) { e -> fail("${e.javaClass.simpleName}: ${e.message.orEmpty()}", e) }
         stage.addView(camera, 0)
         return created
     }
 
+    /** Only with the user's explicit choice: video of the room and sensors, to repeat the walk on a computer. */
+    private fun record(session: Session) {
+        val file = diagnostic?.takeIf { mode == MAP && DiagnosticSession.recording(this) }?.recordingFile() ?: return
+        if (room.directory.usableSpace < MIN_FREE_BYTES) { diagnostic?.log("recording", "skipped" to "space"); return }
+        try {
+            session.startRecording(RecordingConfig(session).setMp4DatasetUri(android.net.Uri.fromFile(file)).setAutoStopOnPause(true))
+            recording = file
+            diagnostic?.log("recording", "file" to file.name)
+        } catch (e: Exception) { diagnostic?.log("error", "message" to "recording", "stack" to e.stackTraceToString().take(3000)) }
+    }
+
     override fun onPause() {
+        motion?.stop()
         camera?.onPause()
         session?.pause()
         super.onPause()
@@ -214,6 +235,15 @@ class ArActivity : Activity() {
         if (diagnostic != null) {
             val now = "${frame.camera.trackingState} ${frame.camera.trackingFailureReason}"
             if (now != lastTracking) { lastTracking = now; diagnostic?.log("tracking", "state" to now) }
+        }
+        recording?.let { file ->
+            if (frame.timestamp - lastSizeNs > 5_000_000_000L) {
+                lastSizeNs = frame.timestamp
+                if (file.length() > MAX_RECORDING_BYTES || room.directory.usableSpace < MIN_FREE_BYTES) {
+                    runCatching { session?.stopRecording() }; recording = null
+                    diagnostic?.log("recording", "stopped" to file.length())
+                }
+            }
         }
         var ghost: FloatArray? = null
         if (mode == MAP) capture?.let { c ->
@@ -334,6 +364,9 @@ class ArActivity : Activity() {
     private fun say(title: String, text: String) { status.text = title; detail.text = text; holdMessageUntil = System.currentTimeMillis() + 3500 }
     private var holdMessageUntil = 0L
 
+    /** Turn to the last good photo while it is out of sight; up close the image itself is a better guide. */
+    private fun far(c: RoomCapture) = c.turnToGuide?.takeIf { c.searching && c.fit == null && Math.hypot(it.first, it.second) > 20 }
+
     private fun enable(on: Boolean) { main.isEnabled = on; main.alpha = if (on) 1f else .45f }
 
     private fun render(reason: TrackingFailureReason?, pointer: Pointer?, ghost: FloatArray?) {
@@ -342,6 +375,7 @@ class ArActivity : Activity() {
             val file = it.guide?.photo
             if (file != ghostFile) { ghostFile = file; overlay.ghost = file?.let { f -> BitmapFactory.decodeFile(f.path) } }
             overlay.ghostCorners = ghost; overlay.searching = it.searching; overlay.fit = it.fit
+            overlay.target = it.target; overlay.turnToGuide = far(it)
             skip.visibility = if (it.searching) View.VISIBLE else View.GONE
         }
         overlay.invalidate()
@@ -360,6 +394,8 @@ class ArActivity : Activity() {
         val problem = failure
         val (title, text) = when {
             problem != null -> "Algo ha fallado" to problem
+            mode == MAP && capture?.let(::far) != null -> "Vuelve por aquí" to
+                "Ahí está lo último que encajaba. Te guío con el giroscopio aunque la cámara no vea nada."
             mode == MAP && capture?.searching == true -> if (capture?.fit?.enough == true)
                 "¡Encaja! No te muevas" to (if (reason != null) "Ahora mécete un poquito de lado para que el móvil se oriente." else "Uniendo este tramo con el anterior…")
                 else "Vuelve aquí" to "Este es el final de lo último que encajaba. Mueve el móvil hasta que coincida con la imagen."
@@ -371,7 +407,7 @@ class ArActivity : Activity() {
                 else -> "Preparando la cámara…" to "Mueve el móvil despacio de lado."
             }
             mode == MAP -> capture?.let { c ->
-                c.guidance to "${c.count} fotos. Verde: bien. Ámbar: un pasito de lado. El marco es tu última foto: sigue desde sus bordes."
+                c.guidance to "${c.count} fotos. Verde: bien. Ámbar: un pasito de lado. Verde hueco: falta unirlo con lo de arriba."
             } ?: ("" to "")
             locator == null -> "Abriendo el mapa…" to ""
             alignment == null -> "Buscando dónde estás…" to
@@ -452,6 +488,8 @@ class ArActivity : Activity() {
         const val SAVE = "save"
         const val FIND = "find"
         private const val SAMPLE_FRAMES = 24
+        private const val MAX_RECORDING_BYTES = 1_500_000_000L
+        private const val MIN_FREE_BYTES = 2_000_000_000L
         private const val MODE = "mode"
         private const val ROOM = "room"
         private const val ITEM = "item"

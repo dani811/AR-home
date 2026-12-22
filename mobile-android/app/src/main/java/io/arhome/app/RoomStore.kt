@@ -39,6 +39,8 @@ class Room(val directory: File) {
     /** Maps made by an older version improve by processing the same photos again. Saved items keep their position. */
     val outdated get() = hasMap && hasCapture && info().optInt("mapVersion", 1) < RoomMapBuilder.VERSION
     val unplaced get() = info().optInt("unplaced")
+    val adjustment: JSONObject? get() = info().optJSONObject("adjustment")
+    val videoBytes get() = diagnostics.walkTopDown().filter { it.extension == "mp4" }.sumOf { it.length() }
     val pieces: JSONArray get() = info().optJSONArray("pieces") ?: JSONArray()
     val weakPhotos: List<File> get() = info().optJSONArray("weak")?.let { a ->
         List(a.length()) { File(capture, "images/${a.getString(it)}.jpg") }.filter { it.isFile }
@@ -52,11 +54,16 @@ class Room(val directory: File) {
     }
 
     /** [captured] counts every photo taken; those that could not be placed are not in the map. */
-    fun saveMap(map: RoomMap, captured: Int, pieces: List<RoomMapBuilder.Piece>) {
+    fun saveMap(map: RoomMap, captured: Int, pieces: List<RoomMapBuilder.Piece>, adjustment: RoomMapBuilder.Adjustment? = null) {
+        // Photos move a little when the map improves, and what the user saved among them moves along.
+        val carried = if (hasMap) runCatching { val older = RoomMap.load(mapFile); items().map { it.copy(position = map.carry(older, it.position)) } }.getOrNull() else null
         map.save(mapFile)
+        if (!carried.isNullOrEmpty()) save(carried)
         write(infoFile, info().put("photos", captured).put("unplaced", captured - map.frames.size)
             .put("pieces", JSONArray(pieces.map { JSONObject().put("photos", JSONArray(it.ids)).put("placed", it.placed)
                 .put("moved", it.movedMeters).put("turned", it.turnedDegrees) })).put("connected", map.connectedFrames)
+            .put("adjustment", adjustment?.let { JSONObject().put("applied", it.applied).put("links", it.links)
+                .put("beforePx", if (it.before.isNaN()) JSONObject.NULL else it.before).put("afterPx", if (it.after.isNaN()) JSONObject.NULL else it.after).put("maxMove", it.maxMoveMeters) })
             .put("mapVersion", RoomMapBuilder.VERSION).put("weak", JSONArray(map.weakFrames)).toString())
     }
 

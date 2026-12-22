@@ -51,6 +51,14 @@ class DiagnosticSession private constructor(private val directory: File, mode: S
         }.getOrNull()
     }
 
+    /** A new file each time the camera opens. Only the last mapping session keeps its video, because of the size. */
+    fun recordingFile(): File {
+        directory.parentFile?.listFiles().orEmpty().filter { it != directory }.forEach { old ->
+            old.listFiles().orEmpty().filter { it.extension == "mp4" }.forEach { it.delete() }
+        }
+        return generateSequence(1) { it + 1 }.map { File(directory, "recording-$it.mp4") }.first { !it.exists() }
+    }
+
     companion object {
         private const val MAX_BYTES = 4_000_000L
         private const val MAX_IMAGES = 80
@@ -70,6 +78,9 @@ class DiagnosticSession private constructor(private val directory: File, mode: S
 
         fun enabled(context: Context) = preferences(context).getBoolean("diagnostics", false)
         fun enable(context: Context, on: Boolean) = preferences(context).edit().putBoolean("diagnostics", on).apply()
+        /** Off by default and only together with the diagnostics. */
+        fun recording(context: Context) = enabled(context) && preferences(context).getBoolean("recording", false)
+        fun record(context: Context, on: Boolean) = preferences(context).edit().putBoolean("recording", on).apply()
         private fun preferences(context: Context) = context.getSharedPreferences("app", Context.MODE_PRIVATE)
 
         internal fun crash(thread: Thread, error: Throwable) {
@@ -100,7 +111,7 @@ class DiagnosticSession private constructor(private val directory: File, mode: S
                 .put("cores", Runtime.getRuntime().availableProcessors())
             if (room.hasMap) runCatching {
                 val map = RoomMap.load(room.mapFile)
-                out.put("map", JSONObject().put("outdated", room.outdated).put("pieces", room.pieces).put("points", JSONObject().apply { map.frames.forEach { put(it.id, it.pointCount) } }))
+                out.put("map", JSONObject().put("outdated", room.outdated).put("pieces", room.pieces).put("adjustment", room.adjustment ?: JSONObject.NULL).put("points", JSONObject().apply { map.frames.forEach { put(it.id, it.pointCount) } }))
             }.onFailure { out.put("mapError", it.message) }
             out.put("items", JSONArray(room.items().map {
                 JSONObject().put("id", it.id).put("name", it.name).put("note", it.note).put("position", encode(it.position)).put("savedAt", it.savedAt)

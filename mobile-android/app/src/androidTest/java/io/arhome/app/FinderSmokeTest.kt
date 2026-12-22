@@ -70,6 +70,19 @@ class FinderSmokeTest {
             val copy = store.import("Copia", zip.inputStream())
             assertTrue(copy.hasCapture); assertTrue(!copy.diagnostics.exists()); store.delete(copy)
 
+            // Off unless asked for, and it cannot be on without the diagnostics.
+            assertTrue(!DiagnosticSession.recording(context))
+            DiagnosticSession.record(context, true); assertTrue(DiagnosticSession.recording(context))
+            DiagnosticSession.enable(context, false); assertTrue(!DiagnosticSession.recording(context))
+            DiagnosticSession.enable(context, true); DiagnosticSession.record(context, false)
+
+            // Processing again keeps what was saved where it was.
+            Vision.process(context, room)
+            val again = SystemClock.elapsedRealtime() + 240_000
+            while (Vision.progress(room) != null && SystemClock.elapsedRealtime() < again) SystemClock.sleep(250)
+            assertNull(Vision.error(room))
+            assertTrue(distance(room.items().single().position, place) < 0.01)
+
             val home = open(Intent(context, HomeActivity::class.java))
             assertTrue(texts(home).contains("Prueba")); picture("home"); close(home)
             repeat(6) { step ->
@@ -77,7 +90,8 @@ class FinderSmokeTest {
                 picture("tutorial-${step + 1}"); close(page)
             }
             // The guide over the camera: strip of the last photo while moving on, and the whole image to go back to.
-            for (searching in listOf(false, true)) {
+            for (scene in listOf("strip", "search", "turn")) {
+                val searching = scene != "strip"
                 val host = open(Intent(context, HomeActivity::class.java))
                 instrumentation.runOnMainSync {
                     val overlay = OverlayView(host).apply {
@@ -87,16 +101,33 @@ class FinderSmokeTest {
                             else floatArrayOf(700f, 250f, 760f, 1900f, -300f, 2050f, -260f, 180f)
                         this.searching = searching
                         fit = Fit(.6, 90.0, 0.0, false)
-                        coverage = io.arhome.finder.Coverage().state()
+                        coverage = sampleGrid(); heading = .3 to -12.0
+                        target = coverage!!.target(.3)
+                        if (scene == "turn") turnToGuide = -62.0 to 8.0
                     }
                     host.setContentView(overlay)
                 }
-                SystemClock.sleep(700); picture(if (searching) "guide-search" else "guide-strip"); close(host)
+                SystemClock.sleep(700); picture("guide-$scene"); close(host)
             }
             val detail = open(RoomActivity.intent(context, room))
             SystemClock.sleep(1000)
             assertTrue(texts(detail).contains("Taladro")); picture("room"); close(detail)
         } finally { DiagnosticSession.enable(context, false); store.delete(room) }
+    }
+
+    /** Half a walk: upper row almost done, lower row started. */
+    private fun sampleGrid(): io.arhome.finder.Coverage.State {
+        val grid = io.arhome.finder.Coverage()
+        fun shot(id: String, column: Int, pitch: Double, x: Double) {
+            val yaw = io.arhome.finder.Coverage.center(column) / 2; val tilt = Math.toRadians(pitch) / 2
+            val q = floatArrayOf((Math.cos(yaw) * Math.sin(tilt)).toFloat(), (-Math.sin(yaw) * Math.cos(tilt)).toFloat(),
+                (Math.sin(yaw) * Math.sin(tilt)).toFloat(), (Math.cos(yaw) * Math.cos(tilt)).toFloat())
+            grid.add(id, io.arhome.finder.RigidPose.of(floatArrayOf(x.toFloat(), 0f, 0f), q))
+        }
+        for (c in 0 until 11) { shot("a$c", c, 0.0, 0.0); shot("b$c", c, 0.0, .3) }
+        for (c in 0 until 4) { shot("c$c", c, -40.0, 0.0); if (c < 3) shot("d$c", c, -40.0, .3) }
+        grid.tie("a0", "c0")
+        return grid.state()
     }
 
     private fun open(intent: Intent): Activity = instrumentation.startActivitySync(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

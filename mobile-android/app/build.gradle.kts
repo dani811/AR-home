@@ -13,8 +13,8 @@ android {
         applicationId = "io.arhome.finder"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.5.0"
+        versionCode = 15
+        versionName = "0.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appLabel"] = "AR Home"
         // ARCore phones are 64-bit; x86_64 keeps emulator tests working. -PphoneOnly=true halves the APK.

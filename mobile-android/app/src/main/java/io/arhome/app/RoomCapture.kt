@@ -10,6 +10,7 @@ import com.google.ar.core.ImageMetadata
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.NotYetAvailableException
 import io.arhome.finder.Coverage
+import io.arhome.finder.HeadingGuard
 import io.arhome.finder.Intrinsics
 import io.arhome.finder.LiveLinker
 import io.arhome.finder.RigidPose
@@ -24,7 +25,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** The end of the last good stretch, shown over the camera so the user knows where to continue. */
-class Guide(val photo: File, val pose: RigidPose, val k: Intrinsics)
+class Guide(val photo: File, val pose: RigidPose, val k: Intrinsics, val view: Motion.View?)
 
 /** How the live view compares with the [Guide] while searching. [dx],[dy] in camera image pixels. */
 class Fit(val value: Double, val dx: Double, val dy: Double, val enough: Boolean)
@@ -34,13 +35,15 @@ class Fit(val value: Double, val dx: Double, val dy: Double, val enough: Boolean
  * ones. Two photos in a row that do not are thrown away and the user is sent back to the last good stretch.
  * Methods run on the render thread unless they say otherwise.
  */
-class RoomCapture(private val context: Context, private val room: Room, private val diagnostic: DiagnosticSession? = null) {
+class RoomCapture(private val context: Context, private val room: Room, private val diagnostic: DiagnosticSession? = null,
+    private val motion: Motion? = null) {
     private val images = File(room.capture, "images").apply { check(mkdirs() || isDirectory) }
     private val startedAt = Instant.now().toString()
 
     // Worker thread only.
     private var linker: LiveLinker? = null
     private val alone = ArrayList<RoomMapBuilder.Photo>()
+    private val views = HashMap<String, Motion.View>()
 
     // Shared, always under the lock.
     private val lock = Any()
@@ -57,6 +60,9 @@ class RoomCapture(private val context: Context, private val room: Room, private 
     @Volatile private var probing = false
     @Volatile private var takeNow = false
     @Volatile private var yawOffset = 0.0
+    /** Turn undone after ARCore jumped, until a photo proves where the new stretch goes. */
+    @Volatile private var jumped = 0.0
+    private val guard = HeadingGuard()
 
     @Volatile var count = 0
         private set
@@ -74,6 +80,12 @@ class RoomCapture(private val context: Context, private val room: Room, private 
         private set
     @Volatile var fit: Fit? = null
         private set
+    /** Turn from the current view to the [guide], degrees to the right and up. Works without seeing anything. */
+    @Volatile var turnToGuide: Pair<Double, Double>? = null
+        private set
+    /** Box to do next. */
+    @Volatile var target: Coverage.Cell? = null
+        private set
     /** Views tying a new stretch to the previous ones, or null when there is nothing left to tie. */
     @Volatile var ties: Int? = null
         private set
@@ -81,6 +93,8 @@ class RoomCapture(private val context: Context, private val room: Room, private 
 
     fun onFrame(frame: Frame) {
         val tracking = frame.camera.trackingState == TrackingState.TRACKING
+        val gyro = motion?.at(frame.timestamp)
+        if (gyro != null) follow(frame, gyro, tracking)
         if (!tracking) {
             previous = null
             if (count == 0) return
@@ -89,6 +103,24 @@ class RoomCapture(private val context: Context, private val room: Room, private 
         } else lostSinceNs = 0L
         if (searching && !takeNow) probe(frame, tracking)
         if (tracking) capture(frame)
+    }
+
+    /** Uses the gyroscope to notice ARCore jumps and to keep knowing where the user looks when ARCore is lost. */
+    private fun follow(frame: Frame, gyro: Motion.View, tracking: Boolean) {
+        // Looking straight up or down there is no heading to compare.
+        if (tracking && kotlin.math.abs(gyro.pitch) < 65) {
+            val yaw = Coverage.direction(frame.camera.pose.toRigid()).first
+            guard.add(frame.timestamp, yaw, gyro.yaw)?.let { turn ->
+                diagnostic?.log("jump", "degrees" to Math.toDegrees(turn), "photos" to count)
+                if (count > 0) {
+                    jumped = LiveLinker.wrap(jumped + turn)
+                    // Now is when this view still shares most with the last photo.
+                    if (!searching) takeNow = true
+                }
+            }
+        }
+        if (!tracking) guard.offset?.let { heading = LiveLinker.wrap(gyro.yaw + it + yawOffset + jumped) to gyro.pitch }
+        turnToGuide = guide?.view?.let { Math.toDegrees(Coverage.turn(gyro.yaw, it.yaw)) to it.pitch - gyro.pitch }
     }
 
     private fun search(reason: String) {
@@ -122,8 +154,8 @@ class RoomCapture(private val context: Context, private val room: Room, private 
     private fun capture(frame: Frame) {
         if (finished) { guidance = "Ya hay $MAX_PHOTOS fotos. Pulsa Terminar."; return }
         val pose = frame.camera.pose.toRigid()
-        val straight = LiveLinker.turn(yawOffset).compose(pose)
-        heading = Coverage.direction(straight)
+        val straight = LiveLinker.turn(yawOffset + jumped).compose(pose)
+        heading = Coverage.direction(straight).also { target = coverage.target(it.first) }
         val before = previous
         previous = pose to frame.timestamp
         if (before == null || (searching && !takeNow)) return
@@ -173,9 +205,10 @@ class RoomCapture(private val context: Context, private val room: Room, private 
                 .put("principalPointPixels", JSONArray(i.principalPoint.toList()))
                 .put("imageDimensionsPixels", JSONArray(i.imageDimensions.toList())))
         last = pose
+        val view = motion?.at(frame.timestamp)
         synchronized(lock) { pending++ }
         Vision.worker.execute {
-            try { check(id, file, json, pose, k, gray) } catch (e: Throwable) {
+            try { view?.let { views[id] = it }; check(id, file, json, pose, k, gray) } catch (e: Throwable) {
                 // A failed check must not lose the photo: the final processing looks at it again.
                 diagnostic?.log("error", "stack" to e.stackTraceToString().take(6000))
                 keep(id, json, pose, 0)
@@ -201,15 +234,19 @@ class RoomCapture(private val context: Context, private val room: Room, private 
             alone.forEach { File(images, "${it.id}.jpg").delete() }
             alone.clear()
             if (live.size < 3) restart() else {
-                live.landmark()?.photo?.let { guide = Guide(File(images, "${it.id}.jpg"), it.mapFromCamera, it.k) }
+                live.landmark()?.photo?.let { guide = Guide(File(images, "${it.id}.jpg"), it.mapFromCamera, it.k, views[it.id]) }
                 search("photos")
             }
             return
         }
         alone.clear()
-        yawOffset = live.yawOffset
+        yawOffset = live.yawOffset; jumped = 0.0
         keep(id, json, pose, live.piece)
-        guide = Guide(file, pose, k)
+        guide = Guide(file, pose, k, views[id])
+        val column = Coverage.column(Coverage.direction(LiveLinker.turn(yawOffset).compose(pose)).first)
+        val tied = live.ties(photo, coverage.tied[column])
+        synchronized(lock) { tied.forEach { seen.tie(id, it) }; coverage = seen.state() }
+        diagnostic?.log("ties", "id" to id, "to" to tied)
         ties = if (live.joined) null else live.bridges
         if (searching) diagnostic?.log("found", "id" to id)
         searching = false; fit = null
@@ -219,7 +256,7 @@ class RoomCapture(private val context: Context, private val room: Room, private 
     private fun keep(id: String, json: JSONObject, pose: RigidPose?, piece: Int) = synchronized(lock) {
         keyframes[id] = json.put("piece", piece)
         count = keyframes.size
-        if (pose != null) { seen.add(LiveLinker.turn(yawOffset).compose(pose)); coverage = seen.state() }
+        if (pose != null) { seen.add(id, LiveLinker.turn(yawOffset).compose(pose)); coverage = seen.state() }
     }
 
     /** The first photos had nothing to hold on to. */
@@ -240,12 +277,18 @@ class RoomCapture(private val context: Context, private val room: Room, private 
 
     private fun advice(pose: RigidPose): String {
         ties?.let { return "Quédate por aquí: uniendo ${it.coerceAtMost(LiveLinker.BRIDGES_NEEDED)} de ${LiveLinker.BRIDGES_NEEDED}" }
-        val next = coverage.next ?: return "Completo. Pulsa Terminar"
-        val looking = Coverage.lapOf(Coverage.direction(pose).second)
+        val now = coverage
+        val next = now.next ?: return "Completo. Pulsa Terminar"
+        val (yaw, pitch) = Coverage.direction(pose)
+        val looking = Coverage.lapOf(pitch)
+        val box = now.boxes[looking]?.get(Coverage.column(yaw))
+        val away = now.target(yaw)?.let { Math.toDegrees(Coverage.turn(yaw, Coverage.center(it.column))) } ?: 0.0
         return when {
-            looking != next && next == Coverage.Lap.FRONT -> "Vuelta 1 de 2: mira al frente"
-            looking != next -> "Vuelta 2 de 2: inclina el móvil hacia abajo"
-            synchronized(lock) { seen.grade(pose) } == 1 -> "Da un pasito de lado mirando lo mismo"
+            box == Coverage.Box.FLAT -> "Da un pasito de lado mirando lo mismo"
+            looking == Coverage.Lap.DOWN && box == Coverage.Box.LOOSE -> "Sube despacio el móvil para unirlo con lo de arriba"
+            looking != next && next == Coverage.Lap.FRONT -> "Fila de arriba: mira al frente"
+            looking != next -> "Fila de abajo: inclina el móvil hacia el suelo"
+            kotlin.math.abs(away) > 25 -> "Falta un recuadro a la ${if (away > 0) "derecha" else "izquierda"}"
             else -> "Bien. Sigue despacio, sin perder el marco"
         }
     }
@@ -271,7 +314,7 @@ class RoomCapture(private val context: Context, private val room: Room, private 
     companion object {
         const val MIN_PHOTOS = 20
         const val MAX_PHOTOS = 160
-        private const val START = "Vuelta 1 de 2: mira al frente y muévete despacio de lado"
+        private const val START = "Fila de arriba: mira al frente y muévete despacio de lado"
         private const val NEW_VIEW_METERS = 0.12
         private const val NEW_VIEW_DEGREES = 11.0
         private const val LOST_OVERLAP_DEGREES = 28.0

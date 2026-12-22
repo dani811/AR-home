@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -32,12 +33,20 @@ class HomeActivity : Activity() {
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT)
         }, 10)
+        val video = column().apply { visibility = if (DiagnosticSession.enabled(this@HomeActivity)) View.VISIBLE else View.GONE }
+        video.put(CheckBox(this).apply {
+            text = "Grabar también vídeo y sensores"; textSize = 17f; setTextColor(INK); minHeight = dp(48)
+            isChecked = DiagnosticSession.recording(context)
+            setOnCheckedChangeListener { _, on -> DiagnosticSession.record(context, on) }
+        }, 4)
+        video.put(label("Graba tu casa entera mientras mapeas, sin sonido, y ocupa bastante. Sirve para repetir tu recorrido en un ordenador y ver qué falló.", 14f, MUTED))
         root.put(CheckBox(this).apply {
             text = "Modo diagnóstico"; textSize = 17f; setTextColor(INK); minHeight = dp(48)
             isChecked = DiagnosticSession.enabled(context)
-            setOnCheckedChangeListener { _, on -> DiagnosticSession.enable(context, on) }
+            setOnCheckedChangeListener { _, on -> DiagnosticSession.enable(context, on); video.visibility = if (on) View.VISIBLE else View.GONE }
         }, 20)
         root.put(label("Apunta lo que hace la app y las imágenes que ve al buscar. Se queda en el móvil y solo sale cuando exportas el mapa.", 14f, MUTED))
+        root.put(video)
         root.put(label("Localizador anterior (ORB)", 14f, MUTED).apply {
             setPadding(0, dp(14), 0, dp(14)); setOnClickListener { startActivity(Intent(this@HomeActivity, MapCaptureActivity::class.java)) }
         }, 12)
