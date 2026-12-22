@@ -42,6 +42,15 @@ class PrivateRoomTest {
             }
             println("features: ${(System.nanoTime() - started) / 1_000_000 / photos.size} ms/photo")
 
+            // Checked one by one, as the app does while mapping. A steady capture must not interrupt the user.
+            started = System.nanoTime()
+            val live = LiveLinker(engine)
+            val links = photos.map { live.add(it) }
+            println("live ${(System.nanoTime() - started) / 1_000_000 / photos.size} ms/photo: " + links.withIndex().filter { it.value != LiveLinker.Link.SAME }.joinToString { "${it.index} ${it.value}" })
+            val middle = photos[photos.size / 2]
+            val again = LiveLinker(engine).also { l -> photos.take(photos.size / 2 + 1).forEach { l.add(it) } }.find(middle)
+            println("back at photo ${middle.id}: ${again?.known?.photo?.id} inliers ${again?.inliers} fit ${again?.let(LiveLinker::fit)} yaw ${again?.yawOffset}")
+
             // Every fourth photo is hidden from the map and located on its own.
             started = System.nanoTime()
             val hidden = photos.filterIndexed { n, _ -> n % 4 == 1 }

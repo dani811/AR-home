@@ -37,6 +37,14 @@ class DiagnosticReplayTest {
                 RoomMapBuilder.Photo(f.getString("id"), RigidPose.of(floats("poseTranslationMeters"), floats("poseRotationQuaternion")),
                     Intrinsics(c[0], c[1], c[2], c[3]), engine.extract(gray(File(path, f.getString("image"))), 640, 480))
             }
+            val live = LiveLinker(engine)
+            var spent = 0L
+            for (p in photos) {
+                val t = System.nanoTime(); val link = live.add(p); spent += System.nanoTime() - t
+                if (link != LiveLinker.Link.SAME || !live.joined) println("live ${p.id} $link piece ${live.piece} ties ${live.bridges} yaw %.0f".format(Math.toDegrees(live.yawOffset)))
+            }
+            println("live ${spent / 1_000_000 / photos.size} ms per photo")
+            if (System.getenv("ARHOME_LIVE_ONLY") == "yes") return
             val builder = RoomMapBuilder(engine)
             val started = System.nanoTime()
             val map = builder.build(photos)

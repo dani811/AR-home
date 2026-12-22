@@ -1,8 +1,10 @@
 package io.arhome.app
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.opengl.GLES20
@@ -15,6 +17,7 @@ import io.arhome.finder.Pointer
 import io.arhome.localizer.rendering.CameraBackgroundRenderer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -56,6 +59,11 @@ class OverlayView(context: Context) : View(context) {
     var crosshair = false
     var coverage: Coverage.State? = null
     var heading: Pair<Double, Double>? = null
+    /** End of the last stretch; [ghostCorners] is where it belongs on screen, in image corner order. */
+    var ghost: Bitmap? = null
+    var ghostCorners: FloatArray? = null
+    var searching = false
+    var fit: Fit? = null
     var pointer: Pointer? = null
     var label = ""
     private val d = resources.displayMetrics.density
@@ -69,6 +77,7 @@ class OverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val cx = width / 2f; val cy = height / 2f
+        drawGhost(canvas)
         if (crosshair) {
             for ((color, stroke) in listOf(Color.BLACK to 6f, Color.WHITE to 3f)) {
                 paint.style = Paint.Style.STROKE; paint.color = color; paint.strokeWidth = stroke * d
@@ -77,7 +86,7 @@ class OverlayView(context: Context) : View(context) {
                 canvas.drawLine(cx, cy - 34 * d, cx, cy - 12 * d, paint); canvas.drawLine(cx, cy + 12 * d, cx, cy + 34 * d, paint)
             }
         }
-        coverage?.let { state ->
+        if (!searching) coverage?.let { state ->
             // Seen from above: straight ahead inside, floor outside.
             val y = height * .60f; val base = min(width, height) * .11f; val gap = 25 * d
             val rings = listOf(Coverage.Lap.FRONT to "frente", Coverage.Lap.DOWN to "suelo")
@@ -127,7 +136,42 @@ class OverlayView(context: Context) : View(context) {
         }
     }
 
+    private fun drawGhost(canvas: Canvas) {
+        val image = ghost ?: return; val to = ghostCorners ?: return
+        val w = image.width.toFloat(); val h = image.height.toFloat()
+        val place = Matrix()
+        if (!place.setPolyToPoly(floatArrayOf(0f, 0f, w, 0f, w, h, 0f, h), 0, to, 0, 4)) return
+        val good = fit?.enough == true
+        val color = if (!searching || good) GREEN else if (fit != null) AMBER else Color.WHITE
+        if (searching) canvas.drawColor(0x55000000)
+        canvas.save(); canvas.concat(place)
+        if (searching) { paint.alpha = 125; canvas.drawBitmap(image, 0f, 0f, paint) }
+        // The border strip is what the eye follows to continue from here.
+        canvas.clipOutRect(STRIP, STRIP, w - STRIP, h - STRIP)
+        paint.alpha = 215; canvas.drawBitmap(image, 0f, 0f, paint); paint.alpha = 255
+        canvas.restore()
+        val outline = Path().apply { moveTo(to[0], to[1]); for (i in 1..3) lineTo(to[i * 2], to[i * 2 + 1]); close() }
+        paint.style = Paint.Style.STROKE; paint.color = color; paint.strokeWidth = (if (searching) 5f else 2.5f) * d
+        canvas.drawPath(outline, paint)
+        if (!searching) return
+        val f = fit
+        canvas.drawText(if (good) "¡Encaja!" else if (f != null) "Encaja al ${(f.value * 100).toInt()} %" else "Busca esta imagen", width / 2f, height * .56f, text)
+        if (f != null && !good) {
+            // Camera image is rotated 90 degrees with respect to the portrait screen.
+            canvas.save(); canvas.translate(width / 2f, height * .66f)
+            canvas.rotate(Math.toDegrees(atan2(f.dx, -f.dy)).toFloat())
+            paint.style = Paint.Style.FILL; paint.color = AMBER
+            canvas.drawPath(Path().apply {
+                moveTo(34 * d, 0f); lineTo(-6 * d, -28 * d); lineTo(-6 * d, -11 * d); lineTo(-34 * d, -11 * d)
+                lineTo(-34 * d, 11 * d); lineTo(-6 * d, 11 * d); lineTo(-6 * d, 28 * d); close()
+            }, paint)
+            canvas.restore()
+        }
+    }
+
     companion object {
+        /** Border width in camera pixels: wide enough to recognize what is in it. */
+        private const val STRIP = 46f
         const val GREEN = 0xFF35D07F.toInt()
         const val AMBER = 0xFFFFB020.toInt()
     }

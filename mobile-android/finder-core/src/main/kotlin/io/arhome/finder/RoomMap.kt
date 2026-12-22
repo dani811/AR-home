@@ -84,7 +84,8 @@ class RoomMap(val frames: List<MapFrame>) {
  * A piece that cannot be recognized is left out: a gap is harmless, a misplaced piece sends the user elsewhere.
  */
 class RoomMapBuilder(private val engine: XFeatEngine) {
-    class Photo(val id: String, val mapFromCamera: RigidPose, val k: Intrinsics, val features: Features)
+    /** [piece] changes when the capture already knew that ARCore had changed its coordinates. */
+    class Photo(val id: String, val mapFromCamera: RigidPose, val k: Intrinsics, val features: Features, val piece: Int = 0)
 
     /** Photos grouped as captured and what happened to each group. Moves are metres from the ARCore position. */
     class Piece(val ids: List<String>, val placed: Boolean, val movedMeters: Double, val turnedDegrees: Double)
@@ -112,7 +113,7 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
         fun root(i: Int): Int { var r = i; while (group[r] != r) r = group[r]; return r }
         for (i in photos.indices) {
             for (j in i + 1..minOf(i + LINK_WINDOW, photos.lastIndex)) {
-                if (root(i) != root(j) && consistent(photos[i], photos[j], match(photos, i, j) { order.getValue(it.id) })) group[root(j)] = root(i)
+                if (photos[i].piece == photos[j].piece && root(i) != root(j) && consistent(photos[i], photos[j], match(photos, i, j) { order.getValue(it.id) })) group[root(j)] = root(i)
             }
             progress(i / 2, photos.size * 2)
         }
@@ -134,7 +135,7 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
                 waiting.remove(n); advanced = true
                 val center = groups[n][groups[n].size / 2].mapFromCamera
                 report += Piece(kept.map { it.id }, true, distance(move.apply(center.t), center.t), move.angleDegreesTo(RigidPose.IDENTITY))
-                val moved = kept.map { Photo(it.id, move.compose(it.mapFromCamera), it.k, it.features) }
+                val moved = kept.map { Photo(it.id, move.compose(it.mapFromCamera), it.k, it.features, it.piece) }
                 result += moved
                 // Later pieces can hang from this one.
                 done += triangulateAll(moved) { _, _ -> }
@@ -148,7 +149,9 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
 
     private fun locatePiece(piece: List<Photo>, locator: RoomLocator): Pair<RigidPose, List<Photo>>? {
         val step = maxOf(1.0, piece.size / PROBES.toDouble())
-        val probes = generateSequence(0.0) { it + step }.map { it.toInt() }.takeWhile { it < piece.size }.map { piece[it] }.toList()
+        val probes = generateSequence(0.0) { it + step }.map { it.toInt() }.takeWhile { it < piece.size }
+            .plus(0 until minOf(LiveLinker.BRIDGES_NEEDED, piece.size)) // the user tied these to the rest
+            .distinct().map { piece[it] }.toList()
         val readings = probes.mapNotNull { p -> locator.locate(p.features, p.k)?.let { p to SessionReading(p.mapFromCamera, it, 0L) } }
         if (readings.isEmpty()) return null
         val best = AlignmentTracker.agree(readings.map { it.second }, piece[piece.size / 2].mapFromCamera.t)
@@ -207,6 +210,12 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
         internal fun consistent(a: Photo, b: Photo, pairs: IntArray): Boolean {
             val n = pairs.size / 2
             if (n < MIN_MATCHES) return false
+            val good = agreeing(a, b, pairs)
+            return good >= MIN_MATCHES && good * 2 >= n
+        }
+
+        internal fun agreeing(a: Photo, b: Photo, pairs: IntArray): Int {
+            val n = pairs.size / 2
             val fromA = b.mapFromCamera.inverse().compose(a.mapFromCamera)
             val baseline = norm(fromA.t)
             // Nothing closer than 35 cm: beyond the turn, a point can only slide this far.
@@ -224,7 +233,7 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
                 }
                 good++
             }
-            return good >= MIN_MATCHES && good * 2 >= n
+            return good
         }
 
         /**

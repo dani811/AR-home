@@ -51,6 +51,8 @@ object Vision {
             try {
                 val engine = engine(app)
                 val capture = PersistentMapLoader().load(room.capture)
+                val pieces = org.json.JSONObject(java.io.File(room.capture, "manifest.json").readText()).getJSONArray("keyframes")
+                    .let { a -> (0 until a.length()).associate { a.getJSONObject(it).getString("id") to a.getJSONObject(it).optInt("piece") } }
                 val photos = capture.keyframes.mapIndexed { n, frame ->
                     progress[room.id] = "Leyendo fotos ${n + 1}/${capture.keyframes.size}"
                     val gray = Imgcodecs.imread(frame.image.absolutePath, Imgcodecs.IMREAD_GRAYSCALE)
@@ -59,7 +61,7 @@ object Vision {
                         val pixels = ByteArray(gray.rows() * gray.cols()); gray.get(0, 0, pixels)
                         RoomMapBuilder.Photo(frame.id, frame.pose.toRigid(),
                             intrinsics(frame.focalLengthPixels, frame.principalPointPixels),
-                            engine.extract(pixels, gray.cols(), gray.rows()))
+                            engine.extract(pixels, gray.cols(), gray.rows()), pieces[frame.id] ?: 0)
                     } finally { gray.release() }
                 }
                 val builder = RoomMapBuilder(engine)

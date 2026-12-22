@@ -72,9 +72,26 @@ class FinderSmokeTest {
 
             val home = open(Intent(context, HomeActivity::class.java))
             assertTrue(texts(home).contains("Prueba")); picture("home"); close(home)
-            repeat(5) { step ->
+            repeat(6) { step ->
                 val page = open(TutorialActivity.intent(context, step = step)); SystemClock.sleep(3000)
                 picture("tutorial-${step + 1}"); close(page)
+            }
+            // The guide over the camera: strip of the last photo while moving on, and the whole image to go back to.
+            for (searching in listOf(false, true)) {
+                val host = open(Intent(context, HomeActivity::class.java))
+                instrumentation.runOnMainSync {
+                    val overlay = OverlayView(host).apply {
+                        setBackgroundColor(0xFF405060.toInt())
+                        ghost = android.graphics.BitmapFactory.decodeFile(java.io.File(room.capture, "images/00005.jpg").path)
+                        ghostCorners = if (searching) floatArrayOf(1080f, 200f, 1080f, 2000f, 0f, 2000f, 0f, 200f)
+                            else floatArrayOf(700f, 250f, 760f, 1900f, -300f, 2050f, -260f, 180f)
+                        this.searching = searching
+                        fit = Fit(.6, 90.0, 0.0, false)
+                        coverage = io.arhome.finder.Coverage().state()
+                    }
+                    host.setContentView(overlay)
+                }
+                SystemClock.sleep(700); picture(if (searching) "guide-search" else "guide-strip"); close(host)
             }
             val detail = open(RoomActivity.intent(context, room))
             SystemClock.sleep(1000)

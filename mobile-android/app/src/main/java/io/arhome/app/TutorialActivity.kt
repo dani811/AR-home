@@ -22,7 +22,7 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
-/** How to map a room, in five short animated steps. */
+/** How to map a room, in six short animated steps. */
 class TutorialActivity : Activity() {
     private class Step(val title: String, val text: String)
 
@@ -31,6 +31,7 @@ class TutorialActivity : Activity() {
         Step("Un pasito de lado", "Si solo giras, el móvil ve el cajón pero no sabe a qué distancia está. Al mirarlo desde dos sitios, sí."),
         Step("Para un instante", "Muévete, para, muévete, para. La foto se hace sola cuando el móvil está quieto; si vas rápido sale movida."),
         Step("Dos vueltas", "Primero mirando al frente y luego hacia abajo, donde están los cajones. Evita el techo y las paredes lisas: ahí el móvil se pierde."),
+        Step("Sigue desde el marco", "Los bordes de tu última foto se quedan pegados en su sitio. Avanza sin que salgan de la pantalla. Si el móvil se pierde, te enseña esa foto: hazla coincidir y sigue."),
         Step("Rellena los anillos", "Hay uno por vuelta. Verde está bien, ámbar pide un pasito de lado y gris falta por ver. El punto blanco es hacia donde miras."),
     )
     private var index = 0
@@ -110,7 +111,7 @@ class TutorialActivity : Activity() {
         private const val ROOM = "room"
         private const val STEP = "step"
         private const val SEEN = "tutorialSeen"
-        private const val RINGS = 4
+        private const val RINGS = 5
         private fun preferences(context: Context) = context.getSharedPreferences("app", Context.MODE_PRIVATE)
         fun seen(context: Context) = preferences(context).getBoolean(SEEN, false)
         fun intent(context: Context, room: Room? = null, step: Int = 0): Intent =
@@ -129,7 +130,7 @@ class TutorialView(context: Context) : View(context) {
     override fun onDraw(c: Canvas) {
         val t = (SystemClock.uptimeMillis() - started) / 1000f
         onTick(t)
-        when (step) { 0 -> center(c, t); 1 -> parallax(c, t); 2 -> pause(c, t); 3 -> laps(c, t) }
+        when (step) { 0 -> center(c, t); 1 -> parallax(c, t); 2 -> pause(c, t); 3 -> laps(c, t); 4 -> strip(c, t) }
         if (isShown) postInvalidateDelayed(33)
     }
 
@@ -201,6 +202,25 @@ class TutorialView(context: Context) : View(context) {
         fill(Color.WHITE); c.drawRoundRect(RectF(x - 24 * d, y - 46 * d, x + 24 * d, y + 46 * d), 8 * d, 8 * d, p)
         fill(if (phase in .62f..0.72f) Color.WHITE else 0xFF33475A.toInt()); c.drawRoundRect(RectF(x - 19 * d, y - 38 * d, x + 19 * d, y + 38 * d), 4 * d, 4 * d, p)
         say(c, if (!still) "Despacio…" else if (phase > .62f) "Foto" else "Quieto", width / 2f, height * .82f, if (still) OverlayView.GREEN else OverlayView.AMBER)
+    }
+
+    /** The last photo stays in the room while the view moves on, then the next one starts from its edge. */
+    private fun strip(c: Canvas, t: Float) {
+        val phase = (t / 5f) % 1f; val go = (phase / .7f).coerceAtMost(1f).let { it * it * (3 - 2 * it) }
+        val w = width * .46f; val h = height * .6f; val top = height * .1f; val shift = go * w * .55f
+        val x = width / 2f - w / 2
+        c.save(); c.clipRect(x, top, x + w, top + h)
+        fill(0xFF1E2C3A.toInt()); c.drawRect(x, top, x + w, top + h, p)
+        // Kitchen row that slides as the phone turns right.
+        for (i in -1..4) {
+            val left = x + i * w * .5f - shift
+            fill(if (i % 2 == 0) 0xFF4A637A.toInt() else 0xFF3A4F63.toInt()); c.drawRect(left + 3 * d, top + h * .3f, left + w * .5f - 3 * d, top + h * .92f, p)
+            fill(Color.WHITE); c.drawCircle(left + w * .42f, top + h * .6f, 3 * d, p)
+        }
+        line(OverlayView.GREEN, 12f); p.alpha = 150; c.drawRect(x - shift + 6 * d, top + 6 * d, x + w - shift - 6 * d, top + h - 6 * d, p); p.alpha = 255
+        c.restore()
+        line(Color.WHITE, 4f); c.drawRoundRect(RectF(x, top, x + w, top + h), 10 * d, 10 * d, p)
+        say(c, if (phase > .78f) "Foto nueva, bien unida" else "Última foto: sigue desde aquí", width / 2f, height * .82f, if (phase > .78f) OverlayView.GREEN else Color.WHITE)
     }
 
     /** Side view of a person tilting the phone. */

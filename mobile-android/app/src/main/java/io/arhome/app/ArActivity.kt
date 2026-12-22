@@ -32,6 +32,7 @@ import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.NotYetAvailableException
 import io.arhome.finder.AlignmentTracker
+import io.arhome.finder.GhostFrame
 import io.arhome.finder.HitPolicy
 import io.arhome.finder.Pointer
 import io.arhome.finder.RoomLocator
@@ -51,6 +52,8 @@ class ArActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var detail: TextView
     private lateinit var main: Button
+    private lateinit var skip: Button
+    private var ghostFile: java.io.File? = null
     private lateinit var answers: LinearLayout
     private lateinit var photo: ImageView
 
@@ -103,7 +106,9 @@ class ArActivity : Activity() {
         answers.addView(View(this), LinearLayout.LayoutParams(dp(10), 1))
         answers.put(action("No es aquí", false) { answer(false) }, weight = 1f)
         panel.put(answers)
-        main = action("") { onMain() }; panel.put(main)
+        skip = action("Seguir sin unir", false) { capture?.continueLoose() }.apply { visibility = View.GONE }
+        panel.put(skip)
+        main = action("") { onMain() }; panel.put(main, 10)
         panel.keepClearOfBars()
         stage.addView(panel)
         setContentView(stage)
@@ -175,7 +180,7 @@ class ArActivity : Activity() {
         diagnostic?.log("camera", "image" to created.cameraConfig.imageSize, "texture" to created.cameraConfig.textureSize,
             "fps" to created.cameraConfig.fpsRange, "depthMode" to created.config.depthMode,
             "depthSupported" to created.isDepthModeSupported(Config.DepthMode.AUTOMATIC))
-        if (mode == MAP) capture = RoomCapture(room, diagnostic)
+        if (mode == MAP) capture = RoomCapture(applicationContext, room, diagnostic)
         camera = ArCameraView(this, created, ::onFrame) { e -> fail("${e.javaClass.simpleName}: ${e.message.orEmpty()}", e) }
         stage.addView(camera, 0)
         return created
@@ -210,8 +215,22 @@ class ArActivity : Activity() {
             val now = "${frame.camera.trackingState} ${frame.camera.trackingFailureReason}"
             if (now != lastTracking) { lastTracking = now; diagnostic?.log("tracking", "state" to now) }
         }
+        var ghost: FloatArray? = null
+        if (mode == MAP) capture?.let { c ->
+            c.onFrame(frame)
+            val g = c.guide
+            if (g != null && c.searching) {
+                // Without a reliable position the image stays still and the user brings the view to it.
+                ghost = FloatArray(8)
+                frame.transformCoordinates2d(com.google.ar.core.Coordinates2d.IMAGE_PIXELS, IMAGE_CORNERS, com.google.ar.core.Coordinates2d.VIEW, ghost)
+            } else if (g != null && tracking) {
+                val view = FloatArray(16); val projection = FloatArray(16)
+                frame.camera.getViewMatrix(view, 0); frame.camera.getProjectionMatrix(projection, 0, .05f, 50f)
+                ghost = GhostFrame.corners(view, projection, g.pose, g.k, 1.6, width, height)
+            }
+        }
         if (tracking) when (mode) {
-            MAP -> capture?.onFrame(frame)
+            MAP -> Unit
             else -> {
                 read(frame)
                 val alignment = tracker.current
@@ -231,7 +250,7 @@ class ArActivity : Activity() {
         if (frame.timestamp - lastUiNs < 33_000_000L) return
         lastUiNs = frame.timestamp
         val reason = if (tracking) null else frame.camera.trackingFailureReason
-        runOnUiThread { if (!closed) render(reason, pointer) }
+        runOnUiThread { if (!closed) render(reason, pointer, ghost) }
     }
 
     private fun read(frame: Frame) {
@@ -317,9 +336,14 @@ class ArActivity : Activity() {
 
     private fun enable(on: Boolean) { main.isEnabled = on; main.alpha = if (on) 1f else .45f }
 
-    private fun render(reason: TrackingFailureReason?, pointer: Pointer?) {
+    private fun render(reason: TrackingFailureReason?, pointer: Pointer?, ghost: FloatArray?) {
         overlay.pointer = pointer
-        capture?.let { overlay.coverage = it.coverage; overlay.heading = it.heading }
+        capture?.let { overlay.coverage = it.coverage; overlay.heading = it.heading
+            val file = it.guide?.photo
+            if (file != ghostFile) { ghostFile = file; overlay.ghost = file?.let { f -> BitmapFactory.decodeFile(f.path) } }
+            overlay.ghostCorners = ghost; overlay.searching = it.searching; overlay.fit = it.fit
+            skip.visibility = if (it.searching) View.VISIBLE else View.GONE
+        }
         overlay.invalidate()
         val alignment = tracker.current
         when (mode) {
@@ -336,8 +360,9 @@ class ArActivity : Activity() {
         val problem = failure
         val (title, text) = when {
             problem != null -> "Algo ha fallado" to problem
-            reason != null && mode == MAP && (capture?.count ?: 0) > 0 -> "Me he perdido" to
-                "Vuelve a apuntar despacio a algo que ya hayas fotografiado, con muebles u objetos."
+            mode == MAP && capture?.searching == true -> if (capture?.fit?.enough == true)
+                "¡Encaja! No te muevas" to (if (reason != null) "Ahora mécete un poquito de lado para que el móvil se oriente." else "Uniendo este tramo con el anterior…")
+                else "Vuelve aquí" to "Este es el final de lo último que encajaba. Mueve el móvil hasta que coincida con la imagen."
             reason != null -> when (reason) {
                 TrackingFailureReason.INSUFFICIENT_LIGHT -> "Falta luz" to "Enciende una luz para poder ubicarme."
                 TrackingFailureReason.EXCESSIVE_MOTION -> "Demasiado rápido" to "Mueve el móvil más despacio."
@@ -346,7 +371,7 @@ class ArActivity : Activity() {
                 else -> "Preparando la cámara…" to "Mueve el móvil despacio de lado."
             }
             mode == MAP -> capture?.let { c ->
-                c.guidance to "${c.count} fotos. Verde: bien. Ámbar: falta un pasito de lado. El punto blanco es hacia donde miras."
+                c.guidance to "${c.count} fotos. Verde: bien. Ámbar: un pasito de lado. El marco es tu última foto: sigue desde sus bordes."
             } ?: ("" to "")
             locator == null -> "Abriendo el mapa…" to ""
             alignment == null -> "Buscando dónde estás…" to
@@ -367,8 +392,17 @@ class ArActivity : Activity() {
                 val done = capture ?: return
                 // Stop the render thread first so no photo is written while the manifest is closed.
                 camera?.onPause(); session?.pause()
-                done.finish()
-                startActivity(RoomActivity.intent(this, room)); finish()
+                enable(false); say("Guardando…", "")
+                done.finish { problem ->
+                    runOnUiThread {
+                        if (closed) return@runOnUiThread
+                        if (problem == null) { startActivity(RoomActivity.intent(this, room)); finish() }
+                        else {
+                            say("No se pudo terminar", problem.message.orEmpty())
+                            runCatching { session?.resume(); camera?.onResume() }
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 say("No se pudo terminar", e.message.orEmpty())
                 session?.resume(); camera?.onResume()
@@ -413,6 +447,7 @@ class ArActivity : Activity() {
     }
 
     companion object {
+        private val IMAGE_CORNERS = floatArrayOf(0f, 0f, 640f, 0f, 640f, 480f, 0f, 480f)
         const val MAP = "map"
         const val SAVE = "save"
         const val FIND = "find"
