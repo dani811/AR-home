@@ -36,6 +36,18 @@ Implementado en `frontend/`:
 - Liberación explícita de controles y recursos WebGL.
 - Build de producción validado mediante GitHub Actions.
 
+### App Android: mapear una habitación y encontrar un objeto
+
+Implementada en `mobile-android/`, versión 0.6.0 preliminar:
+
+- Mapea una habitación con la cámara y ARCore, guiando una cuadrícula de dos filas: frente y suelo.
+- Guarda dónde está un objeto y lleva de vuelta a él con una flecha y un círculo.
+- Reconoce la habitación con XFeat y corrige la deriva moviendo todas las fotos a la vez.
+- Todo se procesa en el móvil: no sube imágenes ni necesita el backend.
+- Pasa las pruebas en emulador. La guía de cámara en vivo de la 0.6.0 todavía no se ha validado en un móvil real.
+
+Requiere Android 8 o superior y un móvil compatible con ARCore. Detalles, medidas y límites en [`docs/find-object-v1.md`](docs/find-object-v1.md).
+
 ### Vista previa sobre cámara
 
 - Captura mediante `navigator.mediaDevices.getUserMedia`.
