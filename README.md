@@ -133,6 +133,21 @@ GET  /api/v1/spatial/items/{itemId}/world-pose
 }
 ```
 
+## Ramas y releases
+
+```text
+feature/* · fix/* · chore/*  ->  pull request  ->  develop  ->  release
+```
+
+- `develop` es la base: todo sale de ella y vuelve a ella por pull request.
+- Las ramas fusionadas se borran solas.
+- Las releases solo salen de `develop`. Para sacar una:
+  1. Sube `versionName` y `versionCode` en `mobile-android/app/build.gradle.kts`.
+  2. Añade las notas en `docs/releases/android-<versión>.md`.
+  3. Con todo en `develop`, ve a **Actions > Release Android > Run workflow**.
+
+El flujo prueba, compila, firma, etiqueta `android-v<versión>` y publica el APK. Necesita el secreto `ANDROID_KEYSTORE_BASE64`.
+
 ## Próximos incrementos
 
 1. WebXR `immersive-ar` con hit-test para situar la caja sobre una superficie real.
