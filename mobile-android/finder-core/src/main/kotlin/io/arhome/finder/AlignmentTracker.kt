@@ -31,12 +31,7 @@ class AlignmentTracker {
         while (history.size > MAX_HISTORY) history.removeFirst()
 
         val at = item.sessionFromCamera.t
-        val group = history.map { a ->
-            history.filter { b ->
-                distance(a.mapFromSession.apply(at), b.mapFromSession.apply(at)) < MAX_DISAGREEMENT_METERS &&
-                    a.mapFromSession.angleDegreesTo(b.mapFromSession) < MAX_DISAGREEMENT_DEGREES
-            }
-        }.maxByOrNull { g -> g.sumOf { it.reading.inliers } }!!
+        val group = agree(history, at)
         val previous = current
         current = if (group.size < MIN_SUPPORT) {
             // Old readings expire; the position survives only while new ones keep confirming it.
@@ -56,6 +51,14 @@ class AlignmentTracker {
     fun reset() { history.clear(); current = null }
 
     companion object {
+        /** Largest set of readings that put the place [at] (session coordinates) in the same spot. */
+        internal fun agree(readings: List<SessionReading>, at: DoubleArray): List<SessionReading> = readings.map { a ->
+            readings.filter { b ->
+                distance(a.mapFromSession.apply(at), b.mapFromSession.apply(at)) < MAX_DISAGREEMENT_METERS &&
+                    a.mapFromSession.angleDegreesTo(b.mapFromSession) < MAX_DISAGREEMENT_DEGREES
+            }
+        }.maxByOrNull { g -> g.sumOf { it.reading.inliers } }!!
+
         const val MIN_SUPPORT = 3
         const val MAX_HISTORY = 14
         const val MAX_AGE_NS = 90_000_000_000L

@@ -84,7 +84,7 @@ class GeometryTest {
         return turn.compose(pose(Math.toRadians(pitch), 0.0, 0.0, 0.0, 0.0, 0.0))
     }
 
-    @Test fun coverageAsksForTheThreeLapsInOrder() {
+    @Test fun coverageAsksForBothLapsInOrder() {
         val (yaw, pitch) = Coverage.direction(looking(90.0, 40.0))
         assertEquals(Math.PI / 2, yaw, 1e-6); assertEquals(40.0, pitch, 1e-6)
         val c = Coverage()
@@ -93,14 +93,35 @@ class GeometryTest {
         for (a in 0 until 360 step 10) c.add(looking(a.toDouble(), 0.0, .25))
         assertEquals(Coverage.Lap.DOWN, c.state().next)
         for (a in 0 until 360 step 15) { c.add(looking(a.toDouble(), -45.0)); c.add(looking(a.toDouble(), -45.0, .25)) }
-        assertEquals(Coverage.Lap.UP, c.state().next)
-        for (a in 0 until 360 step 30) c.add(looking(a.toDouble(), 45.0))
-        assertNull(c.state().next)
+        assertNull("the ceiling is never requested", c.state().next)
     }
 
     @Test fun theEndOfTheWalkIsComparedWithItsBeginning() {
         val poses = (0..40).map { looking(it * 9.0, 0.0, if (it % 2 == 0) 0.0 else .2) }
         assertTrue(39 in RoomMapBuilder.partners(poses, 0))
         assertTrue(20 !in RoomMapBuilder.partners(poses, 0))
+    }
+
+    @Test fun aPoseJumpIsNoticedInTheImages() {
+        val random = Random(4)
+        val points = List(80) { doubleArrayOf(random.nextDouble(-1.0, 1.0), random.nextDouble(-.8, .8), random.nextDouble(-3.0, -1.2)) }
+        fun photo(real: RigidPose, claimed: RigidPose): RoomMapBuilder.Photo {
+            val pixels = points.map { project(k, real.inverse().apply(it))!! }
+            return RoomMapBuilder.Photo("p", claimed, k, Features(80, FloatArray(160) { pixels[it / 2][it % 2].toFloat() }, FloatArray(80 * 64)))
+        }
+        val pairs = IntArray(160) { it / 2 }
+        val second = pose(0.0, .15, 0.0, .15, 0.0, 0.0)
+        val a = photo(RigidPose.IDENTITY, RigidPose.IDENTITY)
+        assertTrue(RoomMapBuilder.consistent(a, photo(second, second), pairs))
+        assertTrue(!RoomMapBuilder.consistent(a, photo(second, pose(0.0, 2.1, 0.0, .4, 0.0, .2)), pairs))
+        assertTrue("no matches is no proof", !RoomMapBuilder.consistent(a, photo(second, second), IntArray(0)))
+    }
+
+    @Test fun measuringPrefersTheObjectToThePlaneBehindIt() {
+        // Distances from a real shelf: the jar was at 0.68 m and the plane behind it at 0.84 m.
+        val real = List(9) { HitPolicy.Sample("DepthPoint", .66 + it * .003) } + List(15) { HitPolicy.Sample("Plane", .84) }
+        assertEquals(.672, HitPolicy.choose(real)!!.meters, .001)
+        assertEquals("Plane", HitPolicy.choose(List(20) { HitPolicy.Sample("Plane", 1.0) })!!.source)
+        assertNull(HitPolicy.choose(List(3) { HitPolicy.Sample("DepthPoint", 1.0) }))
     }
 }

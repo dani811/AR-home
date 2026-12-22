@@ -25,6 +25,8 @@ tasks.test {
     // Raw captures are private: the real-room test only runs when a local path is supplied.
     environment("ARHOME_PRIVATE_MAP", System.getenv("ARHOME_PRIVATE_MAP") ?: "")
     inputs.property("privateMap", System.getenv("ARHOME_PRIVATE_MAP") ?: "")
+    environment("ARHOME_DIAGNOSTIC", System.getenv("ARHOME_DIAGNOSTIC") ?: "")
+    inputs.property("diagnostic", System.getenv("ARHOME_DIAGNOSTIC") ?: "")
     maxHeapSize = "2g"
     testLogging { showStandardStreams = true }
 }

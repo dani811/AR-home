@@ -38,6 +38,8 @@ class Room(val directory: File) {
 
     /** Maps made by an older version improve by processing the same photos again. Saved items keep their position. */
     val outdated get() = hasMap && hasCapture && info().optInt("mapVersion", 1) < RoomMapBuilder.VERSION
+    val unplaced get() = info().optInt("unplaced")
+    val pieces: JSONArray get() = info().optJSONArray("pieces") ?: JSONArray()
     val weakPhotos: List<File> get() = info().optJSONArray("weak")?.let { a ->
         List(a.length()) { File(capture, "images/${a.getString(it)}.jpg") }.filter { it.isFile }
     }.orEmpty()
@@ -49,9 +51,12 @@ class Room(val directory: File) {
         write(infoFile, JSONObject().put("name", name).put("createdAt", System.currentTimeMillis()).toString())
     }
 
-    fun saveMap(map: RoomMap) {
+    /** [captured] counts every photo taken; those that could not be placed are not in the map. */
+    fun saveMap(map: RoomMap, captured: Int, pieces: List<RoomMapBuilder.Piece>) {
         map.save(mapFile)
-        write(infoFile, info().put("photos", map.frames.size).put("connected", map.connectedFrames)
+        write(infoFile, info().put("photos", captured).put("unplaced", captured - map.frames.size)
+            .put("pieces", JSONArray(pieces.map { JSONObject().put("photos", JSONArray(it.ids)).put("placed", it.placed)
+                .put("moved", it.movedMeters).put("turned", it.turnedDegrees) })).put("connected", map.connectedFrames)
             .put("mapVersion", RoomMapBuilder.VERSION).put("weak", JSONArray(map.weakFrames)).toString())
     }
 

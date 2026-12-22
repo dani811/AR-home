@@ -78,9 +78,9 @@ class OverlayView(context: Context) : View(context) {
             }
         }
         coverage?.let { state ->
-            // Seen from above: ceiling inside, straight ahead in the middle, floor outside.
+            // Seen from above: straight ahead inside, floor outside.
             val y = height * .60f; val base = min(width, height) * .11f; val gap = 25 * d
-            val rings = listOf(Coverage.Lap.UP to "techo", Coverage.Lap.FRONT to "frente", Coverage.Lap.DOWN to "suelo")
+            val rings = listOf(Coverage.Lap.FRONT to "frente", Coverage.Lap.DOWN to "suelo")
             val looking = heading?.let { Coverage.lapOf(it.second) }
             val sweep = 360f / Coverage.SECTORS
             rings.forEachIndexed { n, (lap, name) ->
@@ -94,7 +94,7 @@ class OverlayView(context: Context) : View(context) {
                 small.isFakeBoldText = lap == looking
                 canvas.drawText(name, cx, y - r + 4 * d, small)
             }
-            heading?.let { (yaw, pitch) ->
+            heading?.takeIf { looking != Coverage.Lap.UP }?.let { (yaw, pitch) ->
                 val n = rings.indexOfFirst { it.first == Coverage.lapOf(pitch) }
                 val r = base + n * gap; val a = yaw - Math.PI / 2
                 paint.style = Paint.Style.FILL

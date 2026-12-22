@@ -100,7 +100,7 @@ class DiagnosticSession private constructor(private val directory: File, mode: S
                 .put("cores", Runtime.getRuntime().availableProcessors())
             if (room.hasMap) runCatching {
                 val map = RoomMap.load(room.mapFile)
-                out.put("map", JSONObject().put("outdated", room.outdated).put("points", JSONObject().apply { map.frames.forEach { put(it.id, it.pointCount) } }))
+                out.put("map", JSONObject().put("outdated", room.outdated).put("pieces", room.pieces).put("points", JSONObject().apply { map.frames.forEach { put(it.id, it.pointCount) } }))
             }.onFailure { out.put("mapError", it.message) }
             out.put("items", JSONArray(room.items().map {
                 JSONObject().put("id", it.id).put("name", it.name).put("note", it.note).put("position", encode(it.position)).put("savedAt", it.savedAt)

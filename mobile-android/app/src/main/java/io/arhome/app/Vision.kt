@@ -62,7 +62,9 @@ object Vision {
                             engine.extract(pixels, gray.cols(), gray.rows()))
                     } finally { gray.release() }
                 }
-                room.saveMap(RoomMapBuilder(engine).build(photos) { done, all -> progress[room.id] = "Uniendo fotos $done/$all" })
+                val builder = RoomMapBuilder(engine)
+                val map = builder.build(photos) { done, all -> progress[room.id] = "Uniendo fotos ${done * 100 / all} %" }
+                room.saveMap(map, photos.size, builder.pieces)
             } catch (e: Throwable) {
                 errors[room.id] = e.message ?: e.javaClass.simpleName
             } finally {

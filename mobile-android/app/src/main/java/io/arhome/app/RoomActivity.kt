@@ -89,12 +89,12 @@ class RoomActivity : Activity() {
         ready.visibility = if (room.hasMap && working == null) View.VISIBLE else View.GONE
         retry.visibility = if (!room.hasMap && working == null) View.VISIBLE else View.GONE
         status.text = when {
-            working != null -> "$working\nPuedes esperar aquí; tarda más cuantas más fotos haya." + if (room.outdated) "\nEstoy mejorando este mapa; tus objetos se conservan." else ""
+            working != null -> "$working\nPuede tardar un par de minutos. No cierres la app." + if (room.outdated) "\nEstoy mejorando este mapa; tus objetos se conservan." else ""
             error != null -> "No se pudo procesar: $error"
             else -> room.quality?.let { (connected, all) ->
                 "$connected de $all fotos útiles." + if (connected * 10 < all * 7)
                     " Pocas para fiarse: conviene repetir el mapa más despacio y dando pasitos de lado." else " Mapa listo."
-            } ?: ""
+            }?.plus(if (room.unplaced > 0) " He descartado ${room.unplaced} que no encajaban." else "") ?: ""
         }
         if (!room.hasMap || working != null) return
         list.removeAllViews()

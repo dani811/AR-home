@@ -76,17 +76,101 @@ class RoomMap(val frames: List<MapFrame>) {
     }
 }
 
-/** Every photo keeps its own points, so no zone of the room can use up a shared budget. */
+/**
+ * Every photo keeps its own points, so no zone of the room can use up a shared budget.
+ *
+ * ARCore can lose track on a plain wall or ceiling and come back in different coordinates. Photos are therefore
+ * first split where the images contradict the poses, and each piece is put in place by recognizing it in the rest.
+ * A piece that cannot be recognized is left out: a gap is harmless, a misplaced piece sends the user elsewhere.
+ */
 class RoomMapBuilder(private val engine: XFeatEngine) {
     class Photo(val id: String, val mapFromCamera: RigidPose, val k: Intrinsics, val features: Features)
 
+    /** Photos grouped as captured and what happened to each group. Moves are metres from the ARCore position. */
+    class Piece(val ids: List<String>, val placed: Boolean, val movedMeters: Double, val turnedDegrees: Double)
+    var pieces: List<Piece> = emptyList()
+        private set
+
+    private val matches = HashMap<Long, IntArray>()
+
     fun build(photos: List<Photo>, progress: (Int, Int) -> Unit = { _, _ -> }): RoomMap {
+        matches.clear()
+        val placed = place(photos, progress)
+        val map = triangulateAll(placed) { done, all -> progress(photos.size + done * photos.size / all.coerceAtLeast(1), photos.size * 2) }
+        matches.clear()
+        return map
+    }
+
+    private fun match(photos: List<Photo>, i: Int, j: Int, key: (Photo) -> Int): IntArray =
+        matches.getOrPut(key(photos[i]).toLong() shl 32 or key(photos[j]).toLong()) { engine.match(photos[i].features, photos[j].features) }
+
+    private var order: Map<String, Int> = emptyMap()
+
+    private fun place(photos: List<Photo>, progress: (Int, Int) -> Unit): List<Photo> {
+        order = photos.withIndex().associate { it.value.id to it.index }
+        val group = IntArray(photos.size) { it }
+        fun root(i: Int): Int { var r = i; while (group[r] != r) r = group[r]; return r }
+        for (i in photos.indices) {
+            for (j in i + 1..minOf(i + LINK_WINDOW, photos.lastIndex)) {
+                if (root(i) != root(j) && consistent(photos[i], photos[j], match(photos, i, j) { order.getValue(it.id) })) group[root(j)] = root(i)
+            }
+            progress(i / 2, photos.size * 2)
+        }
+        val groups = photos.indices.groupBy(::root).values.map { g -> g.map { photos[it] } }.sortedByDescending { it.size }
+        if (groups.size == 1) { pieces = listOf(Piece(photos.map { it.id }, true, 0.0, 0.0)); return photos }
+
+        val maps = groups.map { triangulateAll(it) { _, _ -> } }
+        val base = maps.indices.maxByOrNull { n -> maps[n].frames.sumOf { it.pointCount } }!!
+        val done = arrayListOf(maps[base])
+        val result = ArrayList(groups[base])
+        val waiting = (maps.indices - base).toMutableList()
+        val report = arrayListOf(Piece(groups[base].map { it.id }, true, 0.0, 0.0))
+        var advanced = true
+        while (waiting.isNotEmpty() && advanced) {
+            advanced = false
+            val known = RoomMap(done.flatMap { it.frames })
+            for (n in waiting.toList()) {
+                val (move, kept) = locatePiece(groups[n], RoomLocator(engine, known)) ?: continue
+                waiting.remove(n); advanced = true
+                val center = groups[n][groups[n].size / 2].mapFromCamera
+                report += Piece(kept.map { it.id }, true, distance(move.apply(center.t), center.t), move.angleDegreesTo(RigidPose.IDENTITY))
+                val moved = kept.map { Photo(it.id, move.compose(it.mapFromCamera), it.k, it.features) }
+                result += moved
+                // Later pieces can hang from this one.
+                done += triangulateAll(moved) { _, _ -> }
+                progress(photos.size / 2 + (groups.size - waiting.size) * photos.size / groups.size / 2, photos.size * 2)
+            }
+        }
+        waiting.forEach { n -> report += Piece(groups[n].map { it.id }, false, 0.0, 0.0) }
+        pieces = report
+        return result.sortedBy { order.getValue(it.id) }
+    }
+
+    private fun locatePiece(piece: List<Photo>, locator: RoomLocator): Pair<RigidPose, List<Photo>>? {
+        val step = maxOf(1.0, piece.size / PROBES.toDouble())
+        val probes = generateSequence(0.0) { it + step }.map { it.toInt() }.takeWhile { it < piece.size }.map { piece[it] }.toList()
+        val readings = probes.mapNotNull { p -> locator.locate(p.features, p.k)?.let { p to SessionReading(p.mapFromCamera, it, 0L) } }
+        if (readings.isEmpty()) return null
+        val best = AlignmentTracker.agree(readings.map { it.second }, piece[piece.size / 2].mapFromCamera.t)
+        val strength = best.sumOf { it.reading.inliers }
+        val enough = when (best.size) { 1 -> piece.size == 1 && strength >= STRONG; 2 -> strength >= STRONG * 2; else -> true }
+        if (!enough) return null
+        val move = JointAlignment.refine(best.maxByOrNull { it.reading.inliers }!!.mapFromSession, best)
+        val wrong = readings.filter { (p, r) ->
+            r.reading.inliers >= 40 && (distance(move.apply(p.mapFromCamera.t), r.reading.mapFromCamera.t) > 0.35 ||
+                move.compose(p.mapFromCamera).angleDegreesTo(r.reading.mapFromCamera) > 12)
+        }.map { it.first.id }.toSet()
+        return move to piece.filter { it.id !in wrong }
+    }
+
+    private fun triangulateAll(photos: List<Photo>, progress: (Int, Int) -> Unit): RoomMap {
         val points = photos.map { FloatArray(it.features.count * 3) { Float.NaN } }
         val angles = photos.map { FloatArray(it.features.count) }
+        val poses = photos.map { it.mapFromCamera }
         for (i in photos.indices) {
-            for (j in partners(photos.map { it.mapFromCamera }, i)) {
+            for (j in partners(poses, i)) {
                 val a = photos[i]; val b = photos[j]
-                val pairs = engine.match(a.features, b.features)
+                val pairs = match(photos, i, j) { order.getValue(it.id) }
                 if (pairs.size / 2 < MIN_MATCHES) continue
                 for (n in pairs.indices step 2) {
                     val p = pairs[n]; val q = pairs[n + 1]
@@ -104,7 +188,10 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
 
     companion object {
         /** Increase when a stored capture would produce a better map if processed again. */
-        const val VERSION = 2
+        const val VERSION = 3
+        const val LINK_WINDOW = 3
+        const val PROBES = 10
+        const val STRONG = 100
         const val WINDOW = 10
         const val MAX_REVISITS = 10
         const val MAX_REVISIT_ROTATION = 45.0
@@ -115,6 +202,30 @@ class RoomMapBuilder(private val engine: XFeatEngine) {
         const val MIN_ANGLE = 1.5
         const val MAX_REPROJECTION = 4.0
         const val MAX_DEPTH = 8.0
+
+        /** Do the matches of two consecutive photos fit the poses ARCore gave them? No matches means no proof. */
+        internal fun consistent(a: Photo, b: Photo, pairs: IntArray): Boolean {
+            val n = pairs.size / 2
+            if (n < MIN_MATCHES) return false
+            val fromA = b.mapFromCamera.inverse().compose(a.mapFromCamera)
+            val baseline = norm(fromA.t)
+            // Nothing closer than 35 cm: beyond the turn, a point can only slide this far.
+            val slide = 10 + b.k.fx * baseline / 0.35
+            var good = 0
+            for (m in 0 until n) {
+                val u = ray(a.k, a.features.x(pairs[m * 2]), a.features.y(pairs[m * 2]))
+                val x = b.features.x(pairs[m * 2 + 1]); val y = b.features.y(pairs[m * 2 + 1])
+                val far = project(b.k, fromA.rotate(u)) ?: continue
+                if (hypot(far[0] - x, far[1] - y) > slide) continue
+                if (baseline > 0.04) {
+                    val near = project(b.k, fromA.apply(DoubleArray(3) { u[it] * 0.5 })) ?: continue
+                    val dx = far[0] - near[0]; val dy = far[1] - near[1]; val length = hypot(dx, dy)
+                    if (length > 3 && abs(dx * (y - near[1]) - dy * (x - near[0])) / length > 10) continue
+                }
+                good++
+            }
+            return good >= MIN_MATCHES && good * 2 >= n
+        }
 
         /**
          * Later photos worth comparing with photo [i]: the next ones plus those that look the same way after going

@@ -30,7 +30,7 @@ class TutorialActivity : Activity() {
         Step("Ponte en el centro", "Con luz y las puertas de los armarios cerradas. Ve girando mientras das pasitos en un círculo pequeño, con el móvil en vertical."),
         Step("Un pasito de lado", "Si solo giras, el móvil ve el cajón pero no sabe a qué distancia está. Al mirarlo desde dos sitios, sí."),
         Step("Para un instante", "Muévete, para, muévete, para. La foto se hace sola cuando el móvil está quieto; si vas rápido sale movida."),
-        Step("Tres vueltas", "Primero mirando al frente, luego hacia abajo, donde están los cajones, y al final hacia arriba."),
+        Step("Dos vueltas", "Primero mirando al frente y luego hacia abajo, donde están los cajones. Evita el techo y las paredes lisas: ahí el móvil se pierde."),
         Step("Rellena los anillos", "Hay uno por vuelta. Verde está bien, ámbar pide un pasito de lado y gris falta por ver. El punto blanco es hacia donde miras."),
     )
     private var index = 0
@@ -85,8 +85,8 @@ class TutorialActivity : Activity() {
 
     /** The same rings as the camera screen, filled by a pretend walk. */
     private fun animateRings(t: Float) {
-        val walk = (t / 12f % 1.15f).coerceAtMost(1f) * 3
-        val lap = walk.toInt().coerceAtMost(2); val part = if (walk >= 3f) 1f else walk - lap
+        val walk = (t / 12f % 1.15f).coerceAtMost(1f) * 2
+        val lap = walk.toInt().coerceAtMost(1); val part = if (walk >= 2f) 1f else walk - lap
         val order = Coverage.Lap.entries
         rings.coverage = Coverage.State(order.associateWith { l ->
             IntArray(Coverage.SECTORS) { s ->
@@ -205,8 +205,8 @@ class TutorialView(context: Context) : View(context) {
 
     /** Side view of a person tilting the phone. */
     private fun laps(c: Canvas, t: Float) {
-        val n = (t / 2.6f).toInt() % 3
-        val tilt = listOf(0f, .78f, -.78f)[n]
+        val n = (t / 2.6f).toInt() % 2
+        val tilt = listOf(0f, .78f)[n]
         val floor = height * .84f; val x = width * .30f; val tall = height * .5f; val hand = floor - tall * .74f
         line(0xFF8FA3B0.toInt(), 4f); c.drawLine(width * .08f, floor, width * .92f, floor, p); c.drawLine(width * .92f, floor, width * .92f, height * .12f, p)
         c.drawLine(width * .08f, height * .12f, width * .92f, height * .12f, p)
@@ -221,6 +221,6 @@ class TutorialView(context: Context) : View(context) {
         fill(Color.WHITE); c.drawCircle(x, floor - tall * .92f, 13 * d, p)
         c.save(); c.rotate(Math.toDegrees(tilt.toDouble()).toFloat(), px, hand)
         fill(OverlayView.AMBER); c.drawRoundRect(RectF(px - 4 * d, hand - 17 * d, px + 4 * d, hand + 17 * d), 3 * d, 3 * d, p); c.restore()
-        say(c, listOf("1 · Al frente", "2 · Hacia abajo", "3 · Hacia arriba")[n], width / 2f, height * .94f, OverlayView.AMBER)
+        say(c, listOf("1 · Al frente", "2 · Hacia abajo")[n], width / 2f, height * .94f, OverlayView.AMBER)
     }
 }

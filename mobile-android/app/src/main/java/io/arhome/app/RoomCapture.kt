@@ -28,7 +28,7 @@ class RoomCapture(private val room: Room, private val diagnostic: DiagnosticSess
 
     @Volatile var count = 0
         private set
-    @Volatile var guidance = "Vuelta 1 de 3: mira al frente y muévete despacio de lado"
+    @Volatile var guidance = "Vuelta 1 de 2: mira al frente y muévete despacio de lado"
         private set
     @Volatile var coverage = seen.state()
         private set
@@ -94,9 +94,8 @@ class RoomCapture(private val room: Room, private val diagnostic: DiagnosticSess
         val next = coverage.next ?: return "Completo. Pulsa Terminar"
         val looking = Coverage.lapOf(Coverage.direction(pose).second)
         return when {
-            looking != next && next == Coverage.Lap.FRONT -> "Vuelta 1 de 3: mira al frente"
-            looking != next && next == Coverage.Lap.DOWN -> "Vuelta 2 de 3: inclina el móvil hacia abajo"
-            looking != next -> "Vuelta 3 de 3: inclina el móvil hacia arriba"
+            looking != next && next == Coverage.Lap.FRONT -> "Vuelta 1 de 2: mira al frente"
+            looking != next -> "Vuelta 2 de 2: inclina el móvil hacia abajo"
             seen.grade(pose) == 1 -> "Da un pasito de lado mirando lo mismo"
             else -> "Bien. Sigue girando despacio"
         }

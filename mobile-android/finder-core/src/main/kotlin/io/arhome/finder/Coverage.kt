@@ -5,7 +5,8 @@ import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
 
-/** What has been photographed around the user, as three laps: straight ahead, down and up. */
+/** What has been photographed around the user, in two laps: straight ahead and down. The ceiling is not
+ * requested: it is plain, nothing is stored there, and looking at it makes ARCore lose its place. */
 class Coverage {
     enum class Lap(val pitch: Double) { FRONT(0.0), DOWN(-45.0), UP(45.0) }
 
@@ -13,7 +14,7 @@ class Coverage {
     class State(val laps: Map<Lap, IntArray>) {
         fun fraction(lap: Lap) = laps.getValue(lap).count { it == 2 }.toDouble() / SECTORS
         /** First lap that still needs photos, or null when all are done. */
-        val next: Lap? get() = Lap.entries.firstOrNull { fraction(it) < DONE }
+        val next: Lap? get() = REQUIRED.firstOrNull { fraction(it) < DONE }
     }
 
     private class Shot(val pose: RigidPose, val yaw: Double, val lap: Lap)
@@ -33,14 +34,13 @@ class Coverage {
         val seen = shots.filter { it.lap == lap && turn(it.yaw, yaw) < reach }
         return when {
             seen.isEmpty() -> 0
-            // Nothing is stored on the ceiling: one view is enough for the virtual tour.
-            lap == Lap.UP -> 2
             seen.any { a -> seen.any { b -> distance(a.pose.t, b.pose.t) >= PARALLAX_METERS } } -> 2
             else -> 1
         }
     }
 
     companion object {
+        val REQUIRED = listOf(Lap.FRONT, Lap.DOWN)
         const val SECTORS = 24
         const val DONE = 0.85
         private const val PARALLAX_METERS = 0.18

@@ -32,6 +32,7 @@ import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.NotYetAvailableException
 import io.arhome.finder.AlignmentTracker
+import io.arhome.finder.HitPolicy
 import io.arhome.finder.Pointer
 import io.arhome.finder.RoomLocator
 import io.arhome.finder.RoomMap
@@ -65,7 +66,7 @@ class ArActivity : Activity() {
     @Volatile private var closed = false
     /** Render thread only, except for the request itself: distances measured while the user holds still. */
     @Volatile private var saveRequested = false
-    private val samples = ArrayList<Pair<Double, DoubleArray>>()
+    private val samples = ArrayList<Pair<HitPolicy.Sample, DoubleArray>>()
     private var sampledFrames = 0
     @Volatile private var failure: String? = null
     private var lastAttemptNs = 0L
@@ -75,7 +76,6 @@ class ArActivity : Activity() {
     private var diagnostic: DiagnosticSession? = null
     private var lastTracking = ""
     private var lastPointerNs = 0L
-    private val sources = ArrayList<String>()
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -270,30 +270,30 @@ class ArActivity : Activity() {
 
     private fun place(frame: Frame, width: Int, height: Int) {
         val alignment = tracker.current
-        if (alignment == null) { saveRequested = false; samples.clear(); sources.clear(); sampledFrames = 0; return }
+        if (alignment == null) { saveRequested = false; samples.clear(); sampledFrames = 0; return }
         val pose = frame.camera.pose.toRigid()
-        val hit = frame.hitTest(width / 2f, height / 2f).firstOrNull {
-            val t = it.trackable
-            it.distance in 0.15f..6f && (t is DepthPoint || t is Point || (t is Plane && t.isPoseInPolygon(it.hitPose)))
-        }?.also { sources += it.trackable.javaClass.simpleName }?.hitPose?.translation?.let { t -> DoubleArray(3) { t[it].toDouble() } }
-        val mapped = hit ?: run {
-            // Nothing measured live: use the distance to the mapped surface behind the crosshair.
-            val ray = frame.screenRay(width / 2f, height / 2f)
-            val camera = alignment.mapFromSession.compose(pose)
-            map?.distanceAlong(camera.t, alignment.mapFromSession.rotate(ray))?.also { sources += "map" }?.let { d -> DoubleArray(3) { pose.t[it] + ray[it] * d } }
+        val camera = pose.t
+        fun add(source: String, p: DoubleArray) { samples += HitPolicy.Sample(source, distance(p, camera)) to alignment.mapFromSession.apply(p) }
+        for (hit in frame.hitTest(width / 2f, height / 2f)) {
+            val t = hit.trackable
+            if (hit.distance !in 0.15f..6f || !(t is DepthPoint || t is Point || (t is Plane && t.isPoseInPolygon(hit.hitPose)))) continue
+            add(if (t is DepthPoint) "DepthPoint" else if (t is Point) "Point" else "Plane", hit.hitPose.toRigid().t)
         }
-        // One depth value can be far off on smooth furniture: measure for a moment and keep the median.
-        if (mapped != null) samples += distance(mapped, pose.t) to alignment.mapFromSession.apply(mapped)
+        val ray = frame.screenRay(width / 2f, height / 2f)
+        // Also what the map knew was behind the crosshair, in case nothing can be measured live.
+        if (sampledFrames % 6 == 0) map?.distanceAlong(alignment.mapFromSession.apply(camera), alignment.mapFromSession.rotate(ray))
+            ?.let { d -> add("map", DoubleArray(3) { camera[it] + ray[it] * d }) }
         if (++sampledFrames < SAMPLE_FRAMES) return
-        val measured = samples.sortedBy { it.first }
-        diagnostic?.log("measure", "meters" to samples.map { it.first }, "sources" to sources.toList(), "supporting" to alignment.supporting,
-            "chosen" to measured.getOrNull(measured.size / 2)?.second, "sessionFromCamera" to pose, "mapFromSession" to alignment.mapFromSession)
-        saveRequested = false; samples.clear(); sources.clear(); sampledFrames = 0
-        if (measured.size < SAMPLE_FRAMES / 3) {
+        val chosen = HitPolicy.choose(samples.map { it.first })
+        val position = samples.firstOrNull { it.first === chosen }?.second
+        diagnostic?.log("measure", "meters" to samples.map { it.first.meters }, "sources" to samples.map { it.first.source },
+            "source" to chosen?.source, "chosen" to position, "supporting" to alignment.supporting,
+            "sessionFromCamera" to pose, "mapFromSession" to alignment.mapFromSession)
+        saveRequested = false; samples.clear(); sampledFrames = 0
+        if (position == null) {
             runOnUiThread { say("No puedo medir la distancia", "Muévete un poco de lado, apuntando al sitio, y vuelve a pulsar.") }
             return
         }
-        val position = measured[measured.size / 2].second
         val picture = try { frame.acquireCameraImage().use { it.jpeg(85) } } catch (_: NotYetAvailableException) { null }
         runOnUiThread { if (!closed) askItem(position, picture) }
     }
@@ -336,6 +336,8 @@ class ArActivity : Activity() {
         val problem = failure
         val (title, text) = when {
             problem != null -> "Algo ha fallado" to problem
+            reason != null && mode == MAP && (capture?.count ?: 0) > 0 -> "Me he perdido" to
+                "Vuelve a apuntar despacio a algo que ya hayas fotografiado, con muebles u objetos."
             reason != null -> when (reason) {
                 TrackingFailureReason.INSUFFICIENT_LIGHT -> "Falta luz" to "Enciende una luz para poder ubicarme."
                 TrackingFailureReason.EXCESSIVE_MOTION -> "Demasiado rápido" to "Mueve el móvil más despacio."

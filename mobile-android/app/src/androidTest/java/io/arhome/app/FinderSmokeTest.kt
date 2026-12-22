@@ -39,6 +39,7 @@ class FinderSmokeTest {
             assertTrue("map not written", room.hasMap)
 
             val map = RoomMap.load(room.mapFile)
+            assertEquals("a good capture must stay whole", 20, map.frames.size)
             val aligned = Vision.worker.submit(Callable {
                 val locator = RoomLocator(Vision.engine(context), map)
                 val tracker = AlignmentTracker()
